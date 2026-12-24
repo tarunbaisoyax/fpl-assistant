@@ -1,0 +1,30 @@
+name: Ingest FPL data
+
+on:
+  schedule:
+    # 02:23, 08:23, 14:23, 20:23 UTC (07:53, 13:53, 19:53, 01:53 IST).
+    # Off the hour on purpose: GitHub delays jobs most at :00.
+    - cron: '23 2,8,14,20 * * *'
+  workflow_dispatch: # adds a "Run workflow" button
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ingest
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node scripts/ingest.mjs
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
