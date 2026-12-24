@@ -1,0 +1,100 @@
+import { cacheLife } from "next/cache";
+import { SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL } from "./config";
+import type { Player, Rules } from "./squad";
+
+export type Team = { id: number; name: string; short: string };
+export type Match = { opponent: number; home: boolean; difficulty: number };
+export type FplData = {
+  season: string;
+  syncedAt: string;
+  rules: Rules;
+  teams: Team[];
+  players: Player[];
+  next: { id: number; deadline: string } | null;
+  // upcoming[teamId][n] = that team's matches in the nth gameweek from now.
+  // Usually one; none in a blank gameweek, two in a double.
+  upcoming: Record<number, Match[][]>;
+};
+
+const GAMEWEEKS_AHEAD = 3;
+
+async function read<T>(path: string): Promise<T> {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+    headers: { apikey: SUPABASE_PUBLISHABLE_KEY },
+  });
+  if (!res.ok) throw new Error(`Supabase ${path.split("?")[0]}: HTTP ${res.status}`);
+  return res.json();
+}
+
+type PlayerRow = {
+  id: number; web_name: string; first_name: string; second_name: string;
+  team_id: number; position_id: number; now_cost: number; form: number;
+  total_points: number; selected_by_percent: number; status: string;
+  chance_next_round: number | null; news: string; can_select: boolean;
+};
+type PositionRow = {
+  id: number; name: string; short_name: string;
+  squad_count: number; min_play: number; max_play: number;
+};
+type FixtureRow = {
+  gameweek_id: number; home_team_id: number; away_team_id: number;
+  home_difficulty: number; away_difficulty: number;
+};
+type ConfigRow = {
+  season: string; synced_at: string;
+  settings: { squad_total_spend: number; squad_team_limit: number };
+};
+
+export async function getFplData(): Promise<FplData> {
+  "use cache";
+  // Visitors share one cached copy, refreshed at most every 30 minutes, so page
+  // views never add load to Supabase. If a refresh fails, the old copy stays up.
+  cacheLife({ stale: 300, revalidate: 1800, expire: 604800 });
+
+  const [teams, positions, players, [config], [next]] = await Promise.all([
+    read<{ id: number; name: string; short_name: string }[]>("teams?select=id,name,short_name&order=name"),
+    read<PositionRow[]>("positions?order=id"),
+    read<PlayerRow[]>(
+      "players?select=id,web_name,first_name,second_name,team_id,position_id,now_cost,form," +
+        "total_points,selected_by_percent,status,chance_next_round,news,can_select&order=id",
+    ),
+    read<ConfigRow[]>("game_config?select=season,synced_at,settings"),
+    read<{ id: number; deadline_time: string }[]>("gameweeks?is_next=is.true&select=id,deadline_time"),
+  ]);
+  if (!config || players.length === 0) throw new Error("The database is empty. Run the ingest first.");
+
+  const upcoming: FplData["upcoming"] = {};
+  if (next) {
+    const fixtures = await read<FixtureRow[]>(
+      `fixtures?gameweek_id=gte.${next.id}&gameweek_id=lt.${next.id + GAMEWEEKS_AHEAD}&order=kickoff_time`,
+    );
+    for (const t of teams) upcoming[t.id] = Array.from({ length: GAMEWEEKS_AHEAD }, () => []);
+    for (const f of fixtures) {
+      const n = f.gameweek_id - next.id;
+      upcoming[f.home_team_id][n].push({ opponent: f.away_team_id, home: true, difficulty: f.home_difficulty });
+      upcoming[f.away_team_id][n].push({ opponent: f.home_team_id, home: false, difficulty: f.away_difficulty });
+    }
+  }
+
+  return {
+    season: config.season,
+    syncedAt: config.synced_at,
+    rules: {
+      budget: config.settings.squad_total_spend,
+      clubLimit: config.settings.squad_team_limit,
+      positions: positions.map((p) => ({
+        id: p.id, name: p.name, short: p.short_name,
+        count: p.squad_count, min: p.min_play, max: p.max_play,
+      })),
+    },
+    teams: teams.map((t) => ({ id: t.id, name: t.name, short: t.short_name })),
+    players: players.map((p) => ({
+      id: p.id, name: p.web_name, fullName: `${p.first_name} ${p.second_name}`,
+      team: p.team_id, pos: p.position_id, price: p.now_cost, form: p.form,
+      points: p.total_points, owned: p.selected_by_percent, status: p.status,
+      chance: p.chance_next_round, news: p.news, selectable: p.can_select,
+    })),
+    next: next ? { id: next.id, deadline: next.deadline_time } : null,
+    upcoming,
+  };
+}

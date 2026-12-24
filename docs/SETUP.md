@@ -23,7 +23,11 @@ Create the app first, because create-next-app refuses a folder that has files in
 The trailing `/.` in the cp line matters: it includes the hidden `.github` folder.
 
     fpl-assistant/
-      app/                      Next.js pages (squad builder goes here)
+      app/                      the page
+      components/               pitch, player table, squad builder
+      lib/squad.ts              every squad rule, with tests in squad.test.ts
+      lib/data.ts               reads Supabase, cached for 30 minutes
+      lib/store.ts              saves squads in the browser
       scripts/ingest.mjs        FPL -> Supabase
       supabase/migrations/      schema, as numbered SQL files
       .github/workflows/        the schedule
@@ -57,6 +61,18 @@ Check in the SQL Editor:
 1. Push to a **public** GitHub repo.
 2. Repo > Settings > Secrets and variables > Actions > add SUPABASE_URL and SUPABASE_SECRET_KEY.
 3. Actions tab > Ingest FPL data > Run workflow. Do this once by hand before trusting the schedule.
+
+## 7. Deploy
+
+Vercel > Add New > Project > import `fpl-assistant` > Deploy. No environment variables are needed:
+the site uses only the public read-only key, which is in `lib/config.ts`.
+Every push to `main` then redeploys by itself.
+
+## Commands
+
+    npm run dev      # the site at http://localhost:3000
+    npm test         # squad rule tests
+    npm run lint
 
 ## If it fails
 

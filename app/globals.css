@@ -1,24 +1,42 @@
 @import "tailwindcss";
 
+/* Big desktop monitors: room for larger shirts */
+@custom-variant tall (@media (min-width: 1500px) and (min-height: 850px));
+
+@theme {
+  --font-sans: "Barlow Semi Condensed", "Arial Narrow", sans-serif;
+  --color-page: #1b2735;
+  --color-panel: #243446;
+  --color-raised: #30445a;
+  --color-line: #40566f;
+  --color-ink: #f1f5f9;
+  --color-muted: #b1c0d0;
+  --color-grass: #2c7a4b;
+  --color-grass-dark: #276e43;
+  --color-chalk: #d6ead9;
+  --color-armband: #ffd84a;
+  --color-warn: #ffb35c;
+  --color-bad: #ff8f86;
+}
+
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  color-scheme: dark;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--color-page);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-armband);
+  outline-offset: 2px;
+}
+
+.grass {
+  background: repeating-linear-gradient(
+    var(--color-grass) 0 12.5%,
+    var(--color-grass-dark) 12.5% 25%
+  );
 }
