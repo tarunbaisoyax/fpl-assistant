@@ -8,6 +8,7 @@ type Props = {
   rules: Rules;
   teams: Map<number, Team>;
   detail: (player: Player) => string; // the line under each name
+  highlight?: Set<number>; // players to mark as new
   selected?: SlotRef | null;
   // While substituting: which slots the selected player can swap with.
   canTake?: ((ref: SlotRef) => boolean) | null;
@@ -40,7 +41,7 @@ export default function Pitch(props: Props) {
 }
 
 function SlotButton({
-  slot, at, squad, players, rules, teams, detail, selected = null, canTake = null, onSlot,
+  slot, at, squad, players, rules, teams, detail, highlight, selected = null, canTake = null, onSlot,
 }: Props & { slot: Slot; at: SlotRef }) {
   const position = rules.positions.find((p) => p.id === slot.pos)!;
   const player = slot.id === null ? undefined : players.get(slot.id);
@@ -57,8 +58,9 @@ function SlotButton({
       : "hover:bg-black/15";
 
   const label = player
-    ? `${player.name}, ${position.name}, ${club}${armband === "C" ? ", captain" : armband === "V" ? ", vice-captain" : ""}, ${detail(player)}${player.news ? `, ${player.news}` : ""}`
+    ? `${highlight?.has(player.id) ? "New: " : ""}${player.name}, ${position.name}, ${club}${armband === "C" ? ", captain" : armband === "V" ? ", vice-captain" : ""}, ${detail(player)}${player.news ? `, ${player.news}` : ""}`
     : `Empty ${position.name.toLowerCase()} spot${at.area === "bench" ? " on the bench" : ""}`;
+  const isNew = player !== undefined && (highlight?.has(player.id) ?? false);
   const box = "flex w-[19%] max-w-28 flex-col items-center rounded-md px-0.5 py-0.5 tall:max-w-36";
   const content = player ? (
     <>
@@ -71,7 +73,7 @@ function SlotButton({
         )}
         {player.status !== "a" && <Flag status={player.status} className="absolute -right-3 top-0" />}
       </span>
-      <span className="mt-0.5 w-full truncate rounded-t-sm bg-ink px-1 text-center text-xs font-semibold leading-5 text-page sm:text-sm tall:text-base">
+      <span className={`mt-0.5 w-full truncate rounded-t-sm px-1 text-center text-xs font-semibold leading-5 text-page sm:text-sm tall:text-base ${isNew ? "bg-armband" : "bg-ink"}`}>
         {player.name}
       </span>
       <span className="w-full truncate rounded-b-sm bg-page px-1 text-center text-xs leading-[1.125rem] text-ink tall:text-sm">

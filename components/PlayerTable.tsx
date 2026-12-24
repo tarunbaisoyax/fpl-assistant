@@ -3,14 +3,17 @@
 import { memo, useMemo, useState } from "react";
 import { Flag } from "./Pitch";
 import type { Match, Team } from "@/lib/data";
-import type { Player, Position } from "@/lib/squad";
+import { nextSix, type Player, type Position } from "@/lib/squad";
 
-type SortKey = "price" | "form" | "points" | "owned";
-const COLUMNS: { key: SortKey; label: string; hide?: string }[] = [
+type SortKey = "price" | "next" | "six" | "form" | "points" | "owned";
+const value = (p: Player, key: SortKey) => (key === "next" ? (p.forecast[0] ?? 0) : key === "six" ? nextSix(p) : p[key]);
+const COLUMNS: { key: SortKey; label: string; hide?: string; hint?: string }[] = [
   { key: "price", label: "Price" },
-  { key: "form", label: "Form" },
-  { key: "points", label: "Points", hide: "hidden sm:table-cell lg:hidden xl:table-cell" },
-  { key: "owned", label: "Owned", hide: "hidden sm:table-cell" },
+  { key: "next", label: "Next", hint: "Expected points next gameweek" },
+  { key: "six", label: "Next 6", hint: "Expected points over the next six gameweeks" },
+  { key: "form", label: "Form", hide: "hidden sm:table-cell lg:hidden xl:table-cell" },
+  { key: "points", label: "Points", hide: "hidden min-[1536px]:table-cell" },
+  { key: "owned", label: "Owned", hide: "hidden min-[1536px]:table-cell" },
 ];
 const PAGE = 60;
 
@@ -33,17 +36,20 @@ type Props = {
   blocked: (p: Player) => string | null;
   onAdd: (p: Player) => void;
   onRemove: (p: Player) => void;
+  open: number | null; // the player whose details are showing
+  onOpen: (p: Player) => void;
+  children?: React.ReactNode; // their details
 };
 
 export default function PlayerTable({
   players, positions, teams, teamById, upcoming, nextGw, position, onPosition,
-  picked, replacing, blocked, onAdd, onRemove,
+  picked, replacing, blocked, onAdd, onRemove, open, onOpen, children,
 }: Props) {
   const [query, setQuery] = useState("");
   const [team, setTeam] = useState(0);
   const [maxPrice, setMaxPrice] = useState(0);
   const [onlyAllowed, setOnlyAllowed] = useState(false);
-  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "form", desc: true });
+  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "six", desc: true });
   const [limit, setLimit] = useState(PAGE);
 
   const searchable = useMemo(
@@ -68,7 +74,7 @@ export default function PlayerTable({
         (!onlyAllowed || picked.has(p.id) || blocked(p) === null),
     )
     .map(({ p }) => p)
-    .sort((a, b) => (sort.desc ? b[sort.key] - a[sort.key] : a[sort.key] - b[sort.key]) || b.points - a.points);
+    .sort((a, b) => (sort.desc ? value(b, sort.key) - value(a, sort.key) : value(a, sort.key) - value(b, sort.key)) || b.points - a.points);
 
   const filtered = query || team || maxPrice || onlyAllowed || position !== null;
   const clear = () => {
@@ -83,6 +89,7 @@ export default function PlayerTable({
 
   return (
     <section aria-label="Players" className="flex min-h-0 flex-col rounded-lg bg-panel">
+      {children}
       <div className="flex flex-wrap items-center gap-2 p-3">
         <input
           type="search"
@@ -119,7 +126,7 @@ export default function PlayerTable({
         </label>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto lg:min-h-64">
+      <div className="min-h-0 flex-1 overflow-y-auto lg:min-h-40">
         <table className="w-full border-collapse text-base tabular-nums">
           <thead className="sticky top-0 z-10 bg-raised text-left text-sm">
             <tr>
@@ -133,6 +140,7 @@ export default function PlayerTable({
                 >
                   <button
                     type="button"
+                    title={c.hint}
                     onClick={() => setSort({ key: c.key, desc: sort.key === c.key ? !sort.desc : true })}
                     className={`w-full whitespace-nowrap px-2 py-1.5 text-right hover:text-armband ${sort.key === c.key ? "font-semibold text-armband" : ""}`}
                   >
@@ -155,7 +163,9 @@ export default function PlayerTable({
                   key={p.id}
                   player={p}
                   club={teamById.get(p.team)?.short ?? ""}
-                  games={upcoming[p.team]}
+                  games={upcoming[p.team]?.slice(0, 3)}
+                  onOpen={onOpen}
+                  open={open === p.id}
                   teamById={teamById}
                   inSquad={inSquad}
                   reason={inSquad ? null : blocked(p)}
@@ -189,25 +199,27 @@ export default function PlayerTable({
 
 type RowProps = {
   player: Player; club: string; games: Match[][] | undefined; teamById: Map<number, Team>;
-  inSquad: boolean; reason: string | null; verb: string;
+  inSquad: boolean; reason: string | null; verb: string; open: boolean; onOpen: (p: Player) => void;
   onAdd: (p: Player) => void; onRemove: (p: Player) => void;
 };
 
-const Row = memo(function Row({ player: p, club, games, teamById, inSquad, reason, verb, onAdd, onRemove }: RowProps) {
+const Row = memo(function Row({ player: p, club, games, teamById, inSquad, reason, verb, open, onOpen, onAdd, onRemove }: RowProps) {
   return (
     <tr className={`border-b border-line/50 ${inSquad ? "bg-raised/60" : ""}`}>
       <th scope="row" className="py-1.5 pl-3 text-left font-normal">
         <span className="flex items-center gap-1.5">
-          <span className="font-semibold">{p.name}</span>
+          <button type="button" aria-expanded={open} onClick={() => onOpen(p)} className="rounded-sm text-left font-semibold underline decoration-line decoration-2 underline-offset-4 hover:decoration-armband">{p.name}</button>
           <span className="text-sm text-muted">{club}</span>
           {p.status !== "a" && <Flag status={p.status} />}
         </span>
         {p.news && <span className="block text-sm leading-4 text-muted">{p.news}</span>}
       </th>
       <td className="px-2 text-right">{(p.price / 10).toFixed(1)}</td>
-      <td className="px-2 text-right">{p.form.toFixed(1)}</td>
-      <td className="hidden px-2 text-right sm:table-cell lg:hidden xl:table-cell">{p.points}</td>
-      <td className="hidden px-2 text-right sm:table-cell">{p.owned.toFixed(1)}%</td>
+      <td className="px-2 text-right">{(p.forecast[0] ?? 0).toFixed(1)}</td>
+      <td className="px-2 text-right font-semibold">{nextSix(p).toFixed(1)}</td>
+      <td className="hidden px-2 text-right sm:table-cell lg:hidden xl:table-cell">{p.form.toFixed(1)}</td>
+      <td className="hidden px-2 text-right min-[1536px]:table-cell">{p.points}</td>
+      <td className="hidden px-2 text-right min-[1536px]:table-cell">{p.owned.toFixed(1)}%</td>
       <td className="hidden px-2 md:table-cell">
         <span className="flex gap-1">
           {games?.map((gw, n) => (

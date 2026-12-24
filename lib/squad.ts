@@ -16,7 +16,15 @@ export type Player = {
   chance: number | null;
   news: string;
   selectable: boolean;
+  forecast: number[]; // expected points per gameweek, from the next one
+  start: number; // chance of starting the next match
+  goals: number; // expected in the next gameweek, like the two below
+  assists: number;
+  cleanSheet: number;
 };
+
+export const PLAN_AHEAD = 6;
+export const nextSix = (p: Player) => p.forecast.slice(0, PLAN_AHEAD).reduce((a, b) => a + b, 0);
 
 export type Position = {
   id: number;

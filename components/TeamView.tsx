@@ -3,15 +3,26 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import Pitch, { fixtureText } from "./Pitch";
+import NextGameweek from "./NextGameweek";
+import Season from "./Season";
 import SeasonChart from "./SeasonChart";
+import SquadAnalysis from "./SquadAnalysis";
+import { listOf as list, pts, quietButton } from "./parts";
+import { limitsOf, poolOf, useAdvice } from "./useAdvice";
+import { Advisor, type State } from "@/lib/advice";
 import type { FplData } from "@/lib/data";
 import type { Team } from "@/lib/entry";
-import { money, type Player } from "@/lib/squad";
+import { money, type Lineup, type Player } from "@/lib/squad";
 import { rememberTeam, useSquads } from "@/lib/store";
 import { againstAverage, chipName } from "@/lib/team";
 
 const number = (n: number) => n.toLocaleString("en-GB");
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+type Page = "next" | "plan" | "analysis" | "history";
+const PAGES: [Page, string][] = [
+  ["next", "Next gameweek"], ["plan", "Season plan"], ["analysis", "Squad analysis"], ["history", "My season"],
+];
 
 export default function TeamView({ data, team }: { data: FplData; team: Team }) {
   const router = useRouter();
@@ -23,14 +34,56 @@ export default function TeamView({ data, team }: { data: FplData; team: Team }) 
   const latest = team.history[team.history.length - 1];
   // Points on the pitch only make sense if this squad played the current gameweek.
   const canShowPoints = team.squadFrom === data.current && data.gameweeks.find((g) => g.id === data.current)?.finished === true;
-  const [view, setView] = useState<"next" | "points">("next");
+  const [view, setView] = useState<"forecast" | "next" | "points">("forecast");
+  const canAdvise = data.next !== null && data.players.some((p) => p.forecast.length > 0);
+  const [page, setPage] = useState<Page>(canAdvise ? "next" : "history");
   const [tab, setTab] = useState<"season" | "transfers">("season");
+
+  // ---- advice
+  const plan = team.squad.plan!;
+  const [keep, setKeep] = useState<number[]>([]);
+  const [choice, setChoice] = useState<number | null>(null); // null = the recommended one
+  const owned = useMemo(() => [...team.squad.xi, ...team.squad.bench].map((s) => s.id!), [team]);
+  const state: State = useMemo(
+    () => ({ ids: owned, sell: plan.sellPrices, bank: team.bank, free: team.freeTransfers, keep }),
+    [owned, plan, team, keep],
+  );
+  const advisor = useMemo(() => new Advisor(poolOf(data), limitsOf(data)), [data]);
+  const advice = useAdvice<"advise">(data, canAdvise ? { kind: "advise", state } : null);
+  const remaining = Math.max(...data.gameweeks.map((g) => g.id)) - (data.next?.id ?? 0) + 1;
+  const season = useAdvice<"season">(
+    // Asked for once the main advice is ready: the first page mentions chips too.
+    data, canAdvise && advice.answer ? { kind: "season", state, chips: team.chips, nextGw: data.next!.id, remaining } : null,
+  );
+  const analysis = useAdvice<"analyse">(data, canAdvise && page === "analysis" ? { kind: "analyse", state } : null);
+
+  const options = advice.answer?.options ?? [];
+  const chosen = Math.min(choice ?? options.findIndex((o) => o === advice.answer?.pick), options.length - 1);
+  const moves = options[chosen]?.moves ?? [];
+  const lineup = canAdvise ? advisor.lineup(advisor.apply(state, moves).ids, 0) : null;
+
+  // On the advice page the pitch shows the suggested team; elsewhere, your own.
+  const suggested: Lineup | null = lineup && {
+    xi: lineup.xi.map((id) => ({ id, pos: advisor.byId.get(id)!.pos })).sort((a, b) => a.pos - b.pos),
+    bench: lineup.bench.map((id) => ({ id, pos: advisor.byId.get(id)!.pos })),
+    captain: lineup.captain,
+    vice: lineup.vice,
+  };
+  const showSuggested = page === "next" && view !== "points" && advice.answer !== null && suggested !== null;
+  const onPitch: Lineup = showSuggested ? suggested : team.squad;
 
   const captainPlayed = team.played.some((c) => c.event === team.squadFrom && c.name === "3xc") ? 3 : 2;
   const detail = (p: Player) => {
     if (view === "next") return fixtureText(data.upcoming[p.team]?.[0], teams);
-    const times = p.id === team.squad.captain ? captainPlayed : 1;
-    return plural(p.gwPoints * times, "pt");
+    if (view === "points") return plural(p.gwPoints * (p.id === team.squad.captain ? captainPlayed : 1), "pt");
+    return `${pts((p.forecast[0] ?? 0) * (p.id === onPitch.captain ? 2 : 1))} pts`;
+  };
+
+  const tryIt = () => {
+    if (moves.length && suggested)
+      store.openCopy({ ...team.squad, ...suggested, id: `${team.squad.id}-idea`, name: `${team.name}, GW${plan.gameweek} idea`.slice(0, 40) });
+    else store.openPlan(team.squad);
+    router.push("/builder");
   };
 
   const versus = againstAverage(team.history, data.gameweeks);
@@ -43,7 +96,6 @@ export default function TeamView({ data, team }: { data: FplData; team: Team }) 
   const live = nextGw === null ? [] : team.chips.filter((c) => c.stop >= nextGw && c.start <= nextGw);
   const usable = live.filter((c) => c.played === null);
   const later = nextGw === null ? [] : team.chips.filter((c) => c.start > nextGw);
-  const plan = team.squad.plan!;
   const planned = store.squads.some((s) => s.id === team.squad.id);
   const nameOf = (id: number) => players.get(id)?.name ?? "Unknown player";
 
@@ -58,36 +110,61 @@ export default function TeamView({ data, team }: { data: FplData; team: Team }) 
             <h1 className="text-2xl font-semibold leading-7">{team.name}</h1>
             <p className="text-base leading-5 text-muted">{team.manager}</p>
           </div>
-          {canShowPoints && (
-            <div role="group" aria-label="Show under each player" className="flex rounded-md border border-line">
-              <button type="button" aria-pressed={view === "next"} onClick={() => setView("next")} className={toggle(view === "next")}>Next game</button>
-              <button type="button" aria-pressed={view === "points"} onClick={() => setView("points")} className={toggle(view === "points")}>GW{data.current} points</button>
-            </div>
-          )}
+          <div role="group" aria-label="Show under each player" className="flex rounded-md border border-line">
+            {canAdvise && <button type="button" aria-pressed={view === "forecast"} onClick={() => setView("forecast")} className={toggle(view === "forecast")}>Forecast</button>}
+            <button type="button" aria-pressed={view === "next"} onClick={() => setView("next")} className={toggle(view === "next")}>Next game</button>
+            {canShowPoints && <button type="button" aria-pressed={view === "points"} onClick={() => setView("points")} className={toggle(view === "points")}>GW{data.current} points</button>}
+          </div>
           {data.next && (
-            <button
-              type="button"
-              disabled={!store.ready}
-              onClick={() => {
-                store.openPlan(team.squad);
-                router.push("/builder");
-              }}
-              className="h-9 rounded-md bg-armband px-4 text-base font-semibold text-page hover:bg-white"
-            >
-              {planned ? `Continue GW${plan.gameweek} plan` : `Plan GW${plan.gameweek} transfers`}
+            <button type="button" disabled={!store.ready} className={quietButton} onClick={() => { store.openPlan(team.squad); router.push("/builder"); }}>
+              {planned ? "Open my plan" : "Plan my own changes"}
             </button>
           )}
         </div>
-        <Pitch squad={team.squad} players={players} rules={data.rules} teams={teams} detail={detail} />
+        <Pitch squad={onPitch} players={players} rules={data.rules} teams={teams} detail={detail} highlight={showSuggested ? new Set(moves.map((m) => m.in)) : undefined} />
         <p className="text-sm leading-4 text-muted">
-          Your squad at the GW{team.squadFrom} deadline.{" "}
+          {showSuggested
+            ? `Suggested team for GW${plan.gameweek}${moves.length ? ", new players in yellow" : ""}. `
+            : `Your squad at the GW${team.squadFrom} deadline. `}
           {team.squadFrom !== latest.event
             ? `You played your Free Hit in GW${latest.event}, so this is the squad you return to.`
-            : "FPL keeps later transfers private until the next deadline, so add those in the plan."}
+            : showSuggested ? "Already made transfers since GW" + team.squadFrom + "? Add them in the squad builder."
+              : "FPL keeps later transfers private until the next deadline."}
         </p>
       </section>
 
-      <div className="flex min-h-0 min-w-0 flex-col gap-4 rounded-lg bg-panel p-4 lg:overflow-y-auto">
+      <div className="flex min-h-0 min-w-0 flex-col rounded-lg bg-panel">
+        {canAdvise && (
+          <div role="tablist" aria-label="Team advice" className="flex shrink-0 overflow-x-auto border-b border-line px-2">
+            {PAGES.map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                id={`tab-${id}`}
+                aria-selected={page === id}
+                aria-controls="advice"
+                onClick={() => setPage(id)}
+                className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2.5 text-base ${page === id ? "border-armband font-semibold" : "border-transparent text-muted hover:text-ink"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        <div role="tabpanel" id="advice" aria-labelledby={canAdvise ? `tab-${page}` : undefined} key={page} className="relative min-h-0 flex-1 p-4 lg:overflow-y-auto">
+        {page === "next" && (
+          <NextGameweek
+            data={data} teams={teams} players={players} advice={advice} free={team.freeTransfers}
+            chosen={chosen} onChoose={setChoice}
+            keep={keep} onKeep={(ids) => { setKeep(ids); setChoice(null); }}
+            onPlan={tryIt} lineup={lineup} chips={season.answer?.chips ?? null}
+            nextPoints={options.map((o) => advisor.lineup(advisor.apply(state, o.moves).ids, 0).points)}
+          />
+        )}
+        {page === "plan" && <Season data={data} teams={teams} players={players} owned={owned} scored={latest.total_points} plan={season} />}
+        {page === "analysis" && <SquadAnalysis data={data} teams={teams} players={players} sell={plan.sellPrices} analysis={analysis} />}
+        {page === "history" && <div className="flex flex-col gap-4">
         <section aria-label="Season summary">
           <h2 className="text-3xl font-semibold leading-8">{verdict}</h2>
           <p className="mt-1 max-w-prose text-base leading-5 text-muted">
@@ -143,13 +220,12 @@ export default function TeamView({ data, team }: { data: FplData; team: Team }) 
           </div>
           {tab === "season" ? <Gameweeks team={team} data={data} /> : <Transfers team={team} nameOf={nameOf} />}
         </section>
+        </div>}
+        </div>
       </div>
     </main>
   );
 }
-
-const list = (items: string[]) =>
-  items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 
 function expiry(chips: { stop: number }[], next: number) {
   const stop = Math.min(...chips.map((c) => c.stop));

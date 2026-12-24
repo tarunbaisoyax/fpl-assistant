@@ -117,6 +117,9 @@ export function useSquads(season: string, rules: Rules) {
       const rest = saved.squads.filter((s) => s.id !== fresh.id);
       save({ activeId: fresh.id, squads: [...rest, plan] });
     },
+    // Opens a suggested squad on its own, so it never overwrites your plan.
+    openCopy: (fresh: Squad) =>
+      save({ activeId: fresh.id, squads: [...saved.squads.filter((s) => s.id !== fresh.id), fresh] }),
     create: () => {
       const fresh = emptySquad(rules, newId(), `Squad ${saved.squads.length + 1}`);
       save({ activeId: fresh.id, squads: [...saved.squads, fresh] });

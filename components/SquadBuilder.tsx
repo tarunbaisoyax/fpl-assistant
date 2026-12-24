@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Header from "./Header";
 import Pitch, { fixtureText } from "./Pitch";
+import PlayerCard from "./PlayerCard";
 import PlayerTable from "./PlayerTable";
+import type { State } from "@/lib/advice";
 import type { FplData } from "@/lib/data";
 import * as S from "@/lib/squad";
 import { useSquads } from "@/lib/store";
@@ -26,6 +28,8 @@ export default function SquadBuilder({ data }: { data: FplData }) {
   const selected = active?.ref ?? null;
   const subbing = active?.subbing ?? false;
   const [position, setPosition] = useState<number | null>(null);
+  const [openId, setOpenId] = useState<number | null>(null);
+  const opened = openId === null ? undefined : players.get(openId);
   const listRef = useRef<HTMLDivElement>(null);
 
   const deselect = () => setSelection(null);
@@ -45,6 +49,21 @@ export default function SquadBuilder({ data }: { data: FplData }) {
   const bank = S.budgetOf(squad, rules) - S.spent(squad, players);
   const changed = squad.plan && JSON.stringify([squad.xi, squad.bench, squad.captain, squad.vice]) !==
     JSON.stringify([squad.plan.start.xi, squad.plan.start.bench, squad.plan.start.captain, squad.plan.start.vice]);
+  const state: State | null = useMemo(() => {
+    const ids = S.pickedIds(squad);
+    if (ids.length < 15 || ids.some((id) => !players.has(id))) return null;
+    return {
+      ids, free: 1, bank: S.budgetOf(squad, rules) - S.spent(squad, players),
+      sell: Object.fromEntries(ids.map((id) => [id, S.priceIn(squad, players.get(id)!)])),
+    };
+  }, [squad, players, rules]);
+  const swapPlayers = (out: number, into: number) => {
+    const area = squad.xi.some((s) => s.id === out) ? "xi" : "bench";
+    const i = squad[area].findIndex((s) => s.id === out);
+    update(S.addPlayer(squad, players.get(into)!, { area, i }));
+    deselect();
+    setPosition(null);
+  };
   const issues = S.problems(squad, players, rules, clubName);
 
   // On a phone the list sits below the pitch, so bring it into view.
@@ -67,6 +86,7 @@ export default function SquadBuilder({ data }: { data: FplData }) {
     const target = S.slotAt(squad, ref);
     setSelection({ squad: squad.id, ref, subbing: false });
     setPosition(target.pos);
+    if (target.id !== null) setOpenId(target.id);
     if (target.id === null) showList();
   };
 
@@ -241,7 +261,16 @@ export default function SquadBuilder({ data }: { data: FplData }) {
             blocked={(p) => (ready ? S.whyBlocked(squad, p, selected, players, rules, clubName) : null)}
             onAdd={add}
             onRemove={remove}
-          />
+            open={openId}
+            onOpen={(p) => setOpenId(openId === p.id ? null : p.id)}
+          >
+            {ready && opened && (
+              <PlayerCard
+                player={opened} data={data} teams={teamById} players={players} state={state}
+                owned={picked.has(opened.id)} onSwap={swapPlayers} onClose={() => setOpenId(null)}
+              />
+            )}
+          </PlayerTable>
         </div>
       </main>
     </div>

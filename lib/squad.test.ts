@@ -16,7 +16,7 @@ const rules: S.Rules = {
 const club = (t: number) => `Club ${t}`;
 const player = (id: number, pos: number, team: number, price = 50): S.Player => ({
   id, pos, team, price, name: `P${id}`, fullName: `P${id}`, form: 0, points: 0, owned: 0, gwPoints: 0,
-  status: "a", chance: null, news: "", selectable: true,
+  status: "a", chance: null, news: "", selectable: true, forecast: [], start: 0, goals: 0, assists: 0, cleanSheet: 0,
 });
 // 15 legal players: ids 1-2 GKP, 3-7 DEF, 8-12 MID, 13-15 FWD, two per club
 const legal = [1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4].map((pos, n) =>

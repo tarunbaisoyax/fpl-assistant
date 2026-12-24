@@ -6,7 +6,9 @@ export type Team = { id: number; name: string; short: string };
 export type Match = { opponent: number; home: boolean; difficulty: number };
 export type Gameweek = { id: number; deadline: string; finished: boolean; average: number };
 export type ChipWindow = { name: string; start: number; stop: number };
+export type TeamForecast = { scored: number[]; conceded: number[] };
 export type FplData = {
+  teamForecasts: Record<number, TeamForecast>;
   season: string;
   syncedAt: string;
   rules: Rules;
@@ -21,7 +23,7 @@ export type FplData = {
   upcoming: Record<number, Match[][]>;
 };
 
-const GAMEWEEKS_AHEAD = 3;
+const GAMEWEEKS_AHEAD = 8;
 
 async function read<T>(path: string): Promise<T> {
   const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
@@ -45,6 +47,11 @@ type FixtureRow = {
   gameweek_id: number; home_team_id: number; away_team_id: number;
   home_difficulty: number; away_difficulty: number;
 };
+type ForecastRow = {
+  player_id: number; from_gameweek: number; points: number[];
+  start_chance: number; goals: number; assists: number; clean_sheet: number;
+};
+type TeamForecastRow = { team_id: number; from_gameweek: number; scored: number[]; conceded: number[] };
 type GameweekRow = {
   id: number; deadline_time: string; finished: boolean; average_score: number | null;
   is_current: boolean; is_next: boolean;
@@ -60,7 +67,7 @@ export async function getFplData(): Promise<FplData> {
   // views never add load to Supabase. If a refresh fails, the old copy stays up.
   cacheLife({ stale: 300, revalidate: 1800, expire: 604800 });
 
-  const [teams, positions, players, [config], gameweeks, chips] = await Promise.all([
+  const [teams, positions, players, [config], gameweeks, chips, forecasts, teamForecasts] = await Promise.all([
     read<{ id: number; name: string; short_name: string }[]>("teams?select=id,name,short_name&order=name"),
     read<PositionRow[]>("positions?order=id"),
     read<PlayerRow[]>(
@@ -70,6 +77,8 @@ export async function getFplData(): Promise<FplData> {
     read<ConfigRow[]>("game_config?select=season,synced_at,settings"),
     read<GameweekRow[]>("gameweeks?select=id,deadline_time,finished,average_score,is_current,is_next&order=id"),
     read<{ name: string; start_gw: number; stop_gw: number }[]>("chips?select=name,start_gw,stop_gw&order=start_gw,id"),
+    read<ForecastRow[]>("player_forecasts"),
+    read<TeamForecastRow[]>("team_forecasts"),
   ]);
   if (!config || players.length === 0) throw new Error("The database is empty. Run the ingest first.");
 
@@ -87,7 +96,16 @@ export async function getFplData(): Promise<FplData> {
     }
   }
 
+  // Arrays start at the gameweek the forecast was made for. Drop any that have
+  // passed, so index 0 is always the next gameweek.
+  const fromNext = (row: { from_gameweek: number }, values: number[]) =>
+    next ? values.slice(Math.max(0, next.id - row.from_gameweek)) : [];
+  const forecastOf = new Map(forecasts.map((f) => [f.player_id, f]));
+
   return {
+    teamForecasts: Object.fromEntries(
+      teamForecasts.map((t) => [t.team_id, { scored: fromNext(t, t.scored), conceded: fromNext(t, t.conceded) }]),
+    ),
     season: config.season,
     syncedAt: config.synced_at,
     rules: {
@@ -100,12 +118,17 @@ export async function getFplData(): Promise<FplData> {
       })),
     },
     teams: teams.map((t) => ({ id: t.id, name: t.name, short: t.short_name })),
-    players: players.map((p) => ({
+    players: players.map((p) => {
+      const f = forecastOf.get(p.id);
+      return {
       id: p.id, name: p.web_name, fullName: `${p.first_name} ${p.second_name}`,
       team: p.team_id, pos: p.position_id, price: p.now_cost, form: p.form,
       points: p.total_points, owned: p.selected_by_percent, gwPoints: p.event_points, status: p.status,
       chance: p.chance_next_round, news: p.news, selectable: p.can_select,
-    })),
+        forecast: f ? fromNext(f, f.points) : [], start: f?.start_chance ?? 0,
+        goals: f?.goals ?? 0, assists: f?.assists ?? 0, cleanSheet: f?.clean_sheet ?? 0,
+      };
+    }),
     gameweeks: gameweeks.map((g) => ({
       id: g.id, deadline: g.deadline_time, finished: g.finished, average: g.average_score ?? 0,
     })),

@@ -13,6 +13,7 @@ export type State = {
   sell: Record<number, number>; // selling price of each
   bank: number;
   free: number; // free transfers
+  keep?: number[]; // players the user won't sell
 };
 export type Limits = { clubLimit: number; maxFree: number };
 export type Move = { out: number; in: number };
@@ -156,7 +157,7 @@ export class Advisor {
       delete sell[m.out];
       sell[m.in] = price;
     }
-    return { ids, sell, bank, free: state.free };
+    return { ...state, ids, sell, bank };
   }
 
   legal(state: State): boolean {
@@ -172,6 +173,7 @@ export class Advisor {
   }
 
   // The best set of 0, 1, 2 … `most` transfers. Index = number of transfers.
+  // Stops early once another transfer no longer helps.
   best(state: State, most: number, from = 0, horizon = this.tuning.horizon): { moves: Move[]; value: number }[] {
     const hold = { moves: [] as Move[], value: this.value(state.ids, from, horizon) };
     const results = [hold];
@@ -184,7 +186,7 @@ export class Advisor {
       let winner: { moves: Move[]; value: number } | null = null;
       for (const base of front)
         for (const out of base.state.ids) {
-          if (base.moves.some((m) => m.in === out)) continue;
+          if (base.moves.some((m) => m.in === out) || state.keep?.includes(out)) continue;
           const pos = this.byId.get(out)!.pos;
           for (const target of targets) {
             if (target.pos !== pos || base.state.ids.includes(target.id)) continue;
@@ -198,12 +200,16 @@ export class Advisor {
             if ((!winner || value > winner.value) && this.legal(next)) winner = { moves, value };
           }
         }
-      results.push(winner ?? results[n - 1]);
+      if (!winner || winner.value <= results[n - 1].value + 0.01) break;
+      results.push(winner);
       // Score unfinished ideas by value plus what their spare money could buy.
       const POINTS_PER_TENTH = 0.12;
-      front = [...seen.values()]
+      const ideas = [...seen.values()];
+      const affordable = ideas.filter((i) => i.state.bank >= 0).sort((a, b) => b.value - a.value).slice(0, 20);
+      const promising = ideas
         .sort((a, b) => b.value + b.state.bank * POINTS_PER_TENTH - (a.value + a.state.bank * POINTS_PER_TENTH))
         .slice(0, n === 1 ? 60 : 40);
+      front = [...new Set([...affordable, ...promising])];
     }
     return results;
   }
@@ -222,7 +228,7 @@ export class Advisor {
       ...o,
       used,
       paid: Math.max(0, used - state.free) * this.tuning.hit,
-      gain: o.value - 0,
+      gain: o.value,
       net: o.value - this.cost(used, state.free),
     }));
     const hold = options[0];
@@ -244,5 +250,90 @@ export class Advisor {
       now = this.apply(now, found.moves);
     }
     return now;
+  }
+
+  // The best squad a budget can buy, ignoring who you own now. Puts a price on
+  // money: each player's score minus rate x price, then finds the rate at which
+  // the squad just fits the budget.
+  ideal(score: (p: Pick) => number, budget: number, benchShare: number): number[] {
+    const players = this.pool.map((p) => ({ p, score: score(p) }));
+    const SQUAD: Record<number, number> = { 1: 2, 2: 5, 3: 5, 4: 3 };
+    const build = (rate: number): { ids: number[]; cost: number } | null => {
+      const clubs = new Map<number, number>();
+      const count: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
+      const ids: number[] = [];
+      let cost = 0;
+      const add = (p: Pick) => {
+        ids.push(p.id);
+        cost += p.price;
+        count[p.pos]++;
+        clubs.set(p.team, (clubs.get(p.team) ?? 0) + 1);
+      };
+      const free = (p: Pick) => (clubs.get(p.team) ?? 0) < this.limits.clubLimit && !ids.includes(p.id);
+      const starters = [...players].sort((a, b) => b.score - rate * b.p.price - (a.score - rate * a.p.price));
+      for (const { p } of starters) if (count[p.pos] < LEAST[p.pos] && free(p)) add(p);
+      for (const { p } of starters)
+        if (ids.length < 11 && p.pos !== GKP && count[p.pos] < SQUAD[p.pos] && free(p)) add(p);
+      const subs = [...players].sort(
+        (a, b) => benchShare * b.score - rate * b.p.price - (benchShare * a.score - rate * a.p.price),
+      );
+      for (const { p } of subs) if (count[p.pos] < SQUAD[p.pos] && free(p)) add(p);
+      return ids.length === 15 ? { ids, cost } : null;
+    };
+    let low = 0, high = 1, found: number[] | null = null;
+    for (let i = 0; i < 24; i++) {
+      const rate = i === 0 ? 0 : (low + high) / 2;
+      const squad = build(rate);
+      if (squad && squad.cost <= budget) {
+        found = squad.ids;
+        high = rate;
+        if (i === 0) break;
+      } else low = rate;
+    }
+    return found ?? [];
+  }
+
+  // For each player you own: the best single replacement you could make today.
+  bestSwaps(state: State): Map<number, { in: number; gain: number }[]> {
+    const now = this.value(state.ids);
+    const targets = this.shortlist(state.ids, 0, this.tuning.horizon, 6);
+    return new Map(
+      state.ids.map((out) => {
+        const pos = this.byId.get(out)!.pos;
+        const swaps = targets
+          .filter((t) => t.pos === pos)
+          .map((t) => ({ t, next: this.apply(state, [{ out, in: t.id }]) }))
+          .filter(({ next }) => this.legal(next))
+          .map(({ t, next }) => ({ in: t.id, gain: this.value(next.ids) - now }))
+          .sort((a, b) => b.gain - a.gain);
+        return [out, swaps.slice(0, 3)];
+      }),
+    );
+  }
+
+  // Would this player improve the team, and who should make way?
+  fit(state: State, id: number) {
+    const target = this.byId.get(id)!;
+    const now = this.value(state.ids);
+    const nowNext = this.value(state.ids, 0, 1);
+    const swaps = state.ids
+      .filter((out) => this.byId.get(out)!.pos === target.pos)
+      .map((out) => {
+        const next = this.apply(state, [{ out, in: id }]);
+        const clubOk = this.legal({ ...next, bank: 0 });
+        let starts = 0;
+        for (let n = 0; n < this.tuning.horizon; n++) if (this.lineup(next.ids, n).xi.includes(id)) starts++;
+        return {
+          out,
+          gain: this.value(next.ids) - now,
+          next: this.value(next.ids, 0, 1) - nowNext,
+          short: Math.max(0, -next.bank),
+          clubOk,
+          starts,
+        };
+      })
+      .sort((a, b) => b.gain - a.gain);
+    const possible = swaps.filter((s) => s.short === 0 && s.clubOk);
+    return { swaps, best: possible[0] ?? null, ifMoney: swaps.find((s) => s.clubOk) ?? null };
   }
 }

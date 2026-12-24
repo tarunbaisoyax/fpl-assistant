@@ -28,6 +28,8 @@ The trailing `/.` in the cp line matters: it includes the hidden `.github` folde
       lib/squad.ts              every squad rule, with tests in squad.test.ts
       lib/team.ts               free transfers, selling prices, chips, with tests
       lib/entry.ts              reads one FPL team by ID, cached for 10 minutes
+      lib/model.ts              the points forecast
+      lib/advice.ts, season.ts  transfers, chips, squad comparison (run in lib/worker.ts)
       lib/data.ts               reads Supabase, cached for 30 minutes
       lib/store.ts              saves squads in the browser
       scripts/ingest.mjs        FPL -> Supabase
@@ -73,7 +75,8 @@ Every push to `main` then redeploys by itself.
 ## Commands
 
     npm run dev      # the site at http://localhost:3000
-    npm test         # squad rule tests
+    npm test         # rules, forecast and advice tests
+    npm run backtest # how accurate the forecast has been
     npm run lint
 
 ## If it fails
