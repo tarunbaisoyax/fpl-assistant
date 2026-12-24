@@ -14,6 +14,7 @@ export type State = {
   bank: number;
   free: number; // free transfers
   keep?: number[]; // players the user won't sell
+  chip?: string | null; // chip being played in the next gameweek
 };
 export type Limits = { clubLimit: number; maxFree: number };
 export type Move = { out: number; in: number };
@@ -30,7 +31,7 @@ export type Tuning = typeof TUNING;
 const GKP = 1;
 const LEAST: Record<number, number> = { 1: 1, 2: 3, 3: 2, 4: 1 };
 // Chance a bench player is needed, by order: goalkeeper, then first to third sub.
-const BENCH_USE = [0.03, 0.2, 0.08, 0.03];
+export const BENCH_USE = [0.03, 0.2, 0.08, 0.03];
 
 export class Advisor {
   readonly byId: Map<number, Pick>;
@@ -50,7 +51,7 @@ export class Advisor {
   }
 
   // The best legal eleven and captain for one gameweek.
-  lineup(ids: number[], gw: number): Lineup {
+  lineup(ids: number[], gw: number, chip?: string | null): Lineup {
     const order = [...ids].sort((a, b) => this.at(b, gw) - this.at(a, gw));
     const xi: number[] = [];
     const count: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
@@ -70,15 +71,15 @@ export class Advisor {
       ...rest.filter((id) => this.byId.get(id)!.pos !== GKP),
     ];
     const [captain, vice] = order.filter((id) => xi.includes(id));
-    let points = this.at(captain, gw);
+    let points = this.at(captain, gw) * (chip === "3xc" ? 2 : 1);
     for (const id of xi) points += this.at(id, gw);
-    bench.forEach((id, i) => (points += this.at(id, gw) * BENCH_USE[i]));
+    bench.forEach((id, i) => (points += this.at(id, gw) * (chip === "bboost" ? 1 : BENCH_USE[i])));
     return { xi, bench, captain, vice, points };
   }
 
   // Same total as lineup(), without building the lists. The search calls this
   // hundreds of thousands of times, so it is written for speed.
-  private lineupPoints(ids: number[], gw: number): number {
+  private lineupPoints(ids: number[], gw: number, chip?: string | null): number {
     const n = ids.length;
     for (let i = 0; i < n; i++) {
       const p = this.byId.get(ids[i])!;
@@ -108,17 +109,18 @@ export class Advisor {
       if (starts) {
         total += v;
         if (v > best) best = v;
-      } else total += v * (pos === GKP ? BENCH_USE[0] : BENCH_USE[sub++]);
+      } else total += v * (chip === "bboost" ? 1 : pos === GKP ? BENCH_USE[0] : BENCH_USE[sub++]);
     }
-    return total + best;
+    return total + best * (chip === "3xc" ? 2 : 1);
   }
   private readonly sortV = new Float64Array(16);
   private readonly sortP = new Uint8Array(16);
 
   // Expected points over the coming gameweeks, nearer ones counting more.
-  value(ids: number[], from = 0, horizon = this.tuning.horizon, fade = this.tuning.fade): number {
+  // `chip` applies to the next gameweek only.
+  value(ids: number[], from = 0, horizon = this.tuning.horizon, fade = this.tuning.fade, chip?: string | null): number {
     let total = 0;
-    for (let n = 0; n < horizon; n++) total += fade ** n * this.lineupPoints(ids, from + n);
+    for (let n = 0; n < horizon; n++) total += fade ** n * this.lineupPoints(ids, from + n, from + n === 0 ? chip : null);
     return total;
   }
 
@@ -175,7 +177,7 @@ export class Advisor {
   // The best set of 0, 1, 2 … `most` transfers. Index = number of transfers.
   // Stops early once another transfer no longer helps.
   best(state: State, most: number, from = 0, horizon = this.tuning.horizon): { moves: Move[]; value: number }[] {
-    const hold = { moves: [] as Move[], value: this.value(state.ids, from, horizon) };
+    const hold = { moves: [] as Move[], value: this.value(state.ids, from, horizon, undefined, state.chip) };
     const results = [hold];
     const targets = this.shortlist(state.ids, from, horizon);
     // Every single transfer, including ones that only free up money: they can
@@ -194,7 +196,7 @@ export class Advisor {
             if (next.bank < 0 && n === most) continue;
             const key = [...next.ids].sort((a, b) => a - b).join();
             if (seen.has(key)) continue;
-            const value = this.value(next.ids, from, horizon);
+            const value = this.value(next.ids, from, horizon, undefined, state.chip);
             const moves = [...base.moves, { out, in: target.id }];
             seen.set(key, { moves, state: next, value });
             if ((!winner || value > winner.value) && this.legal(next)) winner = { moves, value };
@@ -294,9 +296,9 @@ export class Advisor {
   }
 
   // For each player you own: the best single replacement you could make today.
-  bestSwaps(state: State): Map<number, { in: number; gain: number }[]> {
-    const now = this.value(state.ids);
-    const targets = this.shortlist(state.ids, 0, this.tuning.horizon, 6);
+  bestSwaps(state: State, weeks = this.tuning.horizon): Map<number, { in: number; gain: number }[]> {
+    const now = this.value(state.ids, 0, weeks);
+    const targets = this.shortlist(state.ids, 0, weeks, 6);
     return new Map(
       state.ids.map((out) => {
         const pos = this.byId.get(out)!.pos;
@@ -304,7 +306,7 @@ export class Advisor {
           .filter((t) => t.pos === pos)
           .map((t) => ({ t, next: this.apply(state, [{ out, in: t.id }]) }))
           .filter(({ next }) => this.legal(next))
-          .map(({ t, next }) => ({ in: t.id, gain: this.value(next.ids) - now }))
+          .map(({ t, next }) => ({ in: t.id, gain: this.value(next.ids, 0, weeks) - now }))
           .sort((a, b) => b.gain - a.gain);
         return [out, swaps.slice(0, 3)];
       }),
@@ -312,9 +314,9 @@ export class Advisor {
   }
 
   // Would this player improve the team, and who should make way?
-  fit(state: State, id: number) {
+  fit(state: State, id: number, weeks = this.tuning.horizon) {
     const target = this.byId.get(id)!;
-    const now = this.value(state.ids);
+    const now = this.value(state.ids, 0, weeks);
     const nowNext = this.value(state.ids, 0, 1);
     const swaps = state.ids
       .filter((out) => this.byId.get(out)!.pos === target.pos)
@@ -322,10 +324,10 @@ export class Advisor {
         const next = this.apply(state, [{ out, in: id }]);
         const clubOk = this.legal({ ...next, bank: 0 });
         let starts = 0;
-        for (let n = 0; n < this.tuning.horizon; n++) if (this.lineup(next.ids, n).xi.includes(id)) starts++;
+        for (let n = 0; n < weeks; n++) if (this.lineup(next.ids, n).xi.includes(id)) starts++;
         return {
           out,
-          gain: this.value(next.ids) - now,
+          gain: this.value(next.ids, 0, weeks) - now,
           next: this.value(next.ids, 0, 1) - nowNext,
           short: Math.max(0, -next.bank),
           clubOk,
@@ -335,5 +337,31 @@ export class Advisor {
       .sort((a, b) => b.gain - a.gain);
     const possible = swaps.filter((s) => s.short === 0 && s.clubOk);
     return { swaps, best: possible[0] ?? null, ifMoney: swaps.find((s) => s.clubOk) ?? null };
+  }
+
+  // Unlimited transfers, for Free Hit (one gameweek) and Wildcard (several).
+  // Tries improving the current squad and a squad built from nothing.
+  unlimited(state: State, from: number, horizon: number): State {
+    // Two screens ask for the same squad, and it takes a few seconds.
+    const key = JSON.stringify([state.ids, state.sell, state.bank, state.keep, from, horizon]);
+    const known = this.solved.get(key);
+    if (known) return known;
+    const answer = this.solveUnlimited(state, from, horizon);
+    this.solved.set(key, answer);
+    return answer;
+  }
+  private readonly solved = new Map<string, State>();
+
+  private solveUnlimited(state: State, from: number, horizon: number): State {
+    const fromCurrent = this.rebuild({ ...state, chip: null }, from, horizon);
+    if (state.keep?.length) return fromCurrent;
+    const budget = state.bank + state.ids.reduce((sum, id) => sum + state.sell[id], 0);
+    const score = (p: Pick) => p.points.slice(from, from + horizon).reduce((a, b) => a + b, 0);
+    const ids = this.ideal(score, budget, horizon === 1 ? 0.05 : 0.2);
+    if (ids.length === 0) return fromCurrent;
+    const sell = Object.fromEntries(ids.map((id) => [id, state.sell[id] ?? this.byId.get(id)!.price]));
+    const bank = budget - ids.reduce((sum, id) => sum + sell[id], 0);
+    const fromNothing = this.rebuild({ ids, sell, bank, free: state.free }, from, horizon);
+    return this.value(fromNothing.ids, from, horizon) > this.value(fromCurrent.ids, from, horizon) ? fromNothing : fromCurrent;
   }
 }

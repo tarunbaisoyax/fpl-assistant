@@ -23,7 +23,37 @@ export type ChipAdvice = {
 };
 export type SeasonPlan = { weeks: Week[]; chips: ChipAdvice[]; finalIds: number[] };
 
-export function seasonPlan(advisor: Advisor, state: State, chips: ChipState[], nextGw: number, remaining: number): SeasonPlan {
+// Playing Free Hit or Wildcard: the squad to pick, and for Free Hit, how the
+// one you already picked could be better.
+export type ChipWeek = {
+  squad: State; // the best squad money can buy
+  points: number; // its forecast next gameweek
+  before: number; // forecast without the chip
+  gain: number; // over the weeks the chip lasts
+  mine: { points: number; fixes: Move[]; fixed: number } | null;
+};
+
+export function chipWeek(advisor: Advisor, state: State, chip: "freehit" | "wildcard", mine: State | null): ChipWeek {
+  const weeks = chip === "freehit" ? 1 : PLAN_WEEKS;
+  const squad = advisor.unlimited(state, 0, weeks);
+  const points = advisor.lineup(squad.ids, 0).points;
+  let own: ChipWeek["mine"] = null;
+  if (mine) {
+    const best = advisor.best(mine, 3, 0, weeks);
+    const top = best[best.length - 1];
+    const fixed = advisor.lineup(advisor.apply(mine, top.moves).ids, 0).points;
+    own = { points: advisor.lineup(mine.ids, 0).points, fixes: top.moves, fixed };
+  }
+  return {
+    squad, points, before: advisor.lineup(state.ids, 0).points,
+    gain: advisor.value(squad.ids, 0, weeks) - advisor.value(state.ids, 0, weeks), mine: own,
+  };
+}
+
+// `picked` is the Free Hit or Wildcard squad they have already chosen, if any.
+// `chip` is one the user says they are playing next gameweek.
+export function seasonPlan(advisor: Advisor, state: State, chips: ChipState[], nextGw: number, remaining: number, picked: State | null = null): SeasonPlan {
+  const playing = state.chip ?? null;
   let now = state;
   const weeks: Week[] = [];
   const squads: State[] = [];
@@ -32,15 +62,25 @@ export function seasonPlan(advisor: Advisor, state: State, chips: ChipState[], n
   for (let n = 0; n < remaining; n++) {
     let moves: Move[] = [];
     const free = now.free;
+    if (n === 0 && (playing === "freehit" || playing === "wildcard")) {
+      // Free transfers are untouched by either chip.
+      const squad = picked ?? advisor.unlimited(now, 0, playing === "freehit" ? 1 : PLAN_WEEKS);
+      const lineup = advisor.lineup(squad.ids, 0);
+      if (playing === "wildcard") now = { ...squad, keep: state.keep };
+      now = { ...now, chip: null };
+      squads.push(now);
+      weeks.push({ gw: nextGw, moves: [], free, points: lineup.points, hold: advisor.lineup(state.ids, 0).points, captain: lineup.captain });
+      continue;
+    }
     if (n < bestWeek) {
       // This week matches the "next gameweek" advice. Later weeks never pay a hit.
-      const { pick } = n === 0 ? advisor.advise(now) : advisor.advise(now, n, Math.min(2, now.free));
+      const { pick } = n === 0 ? advisor.advise(now) : advisor.advise(now, n, Math.min(n === 1 && playing === "freehit" ? 3 : 2, now.free));
       moves = pick.moves;
       now = advisor.apply(now, moves);
-      now = { ...now, free: Math.min(advisor.limits.maxFree, Math.max(0, free - moves.length) + 1) };
+      now = { ...now, free: Math.min(advisor.limits.maxFree, Math.max(0, free - moves.length) + 1), chip: null };
     }
     squads.push(now);
-    const lineup = advisor.lineup(now.ids, n);
+    const lineup = advisor.lineup(now.ids, n, n === 0 ? playing : null);
     const paid = Math.max(0, moves.length - free) * advisor.tuning.hit;
     weeks.push({
       gw: nextGw + n, moves, free,
@@ -49,7 +89,7 @@ export function seasonPlan(advisor: Advisor, state: State, chips: ChipState[], n
       captain: lineup.captain,
     });
   }
-  return { weeks, chips: chipAdvice(advisor, squads, chips, nextGw, new Set(weeks.filter((w) => w.moves.length > 0).map((w) => w.gw))), finalIds: now.ids };
+  return { weeks, chips: chipAdvice(advisor, squads, chips.map((c) => (c.name === playing && c.start <= nextGw && c.stop >= nextGw ? { ...c, played: nextGw } : c)), playing ? nextGw + 1 : nextGw, nextGw, new Set(weeks.filter((w) => w.moves.length > 0).map((w) => w.gw))), finalIds: now.ids };
 }
 
 const worth = (squad: State) => squad.bank + squad.ids.reduce((sum, id) => sum + squad.sell[id], 0);
@@ -78,11 +118,11 @@ function chipGain(advisor: Advisor, squads: State[], name: string, n: number): n
 }
 
 // Only one chip can be played a week, so choose the weeks together.
-function chipAdvice(advisor: Advisor, squads: State[], chips: ChipState[], nextGw: number, busy: Set<number>): ChipAdvice[] {
-  const open = chips.filter((c) => c.played === null && c.stop >= nextGw);
+function chipAdvice(advisor: Advisor, squads: State[], chips: ChipState[], firstFree: number, nextGw: number, busy: Set<number>): ChipAdvice[] {
+  const open = chips.filter((c) => c.played === null && c.stop >= firstFree);
   const scored = open.map((c) => {
     const weeks: { gw: number; gain: number }[] = [];
-    for (let gw = Math.max(c.start, nextGw); gw <= c.stop && gw - nextGw < squads.length; gw++)
+    for (let gw = Math.max(c.start, firstFree); gw <= c.stop && gw - nextGw < squads.length; gw++)
       weeks.push({ gw, gain: chipGain(advisor, squads, c.name, gw - nextGw) });
     return { ...c, weeks };
   });
@@ -116,7 +156,7 @@ export type Analysis = {
   bestIds: number[];
 };
 
-export function analyse(advisor: Advisor, state: State): Analysis {
+export function analyse(advisor: Advisor, state: State, weeks = PLAN_WEEKS): Analysis {
   const span = PLAN_WEEKS;
   const six = (id: number) => {
     let total = 0;
@@ -134,7 +174,7 @@ export function analyse(advisor: Advisor, state: State): Analysis {
   };
   const budget = worth(state);
   const bestIds = advisor.ideal((p) => p.points.slice(0, span).reduce((a, b) => a + b, 0), budget, 0.2);
-  const swaps = advisor.bestSwaps(state);
+  const swaps = advisor.bestSwaps(state, weeks);
   return {
     players: state.ids.map((id) => ({ id, next: advisor.at(id, 0), six: six(id), swaps: swaps.get(id)! })),
     yours: split(state.ids),

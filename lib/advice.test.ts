@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Advisor, type Pick, type State } from "./advice.ts";
 import { availability, buildModel, returnDate, type Game, type Fixture, type Scoring } from "./model.ts";
-import { analyse, seasonPlan } from "./season.ts";
+import { analyse, chipWeek, seasonPlan } from "./season.ts";
 
 // A small made-up league with repeatable "random" numbers.
 let seed = 7;
@@ -155,4 +155,40 @@ test("the model never sees the future, and rates better players higher", () => {
   };
   assert.deepEqual(points(past), points([...past, ...future]));
   assert.ok(points(past)[0] > points(past)[1]);
+});
+
+const played = (name: string, start: number, stop: number) => ({ name, start, stop, played: null });
+
+test("Free Hit: a legal squad, better this week, and the real team returns untouched", () => {
+  const week = chipWeek(advisor, state, "freehit", null);
+  checkLegal(week.squad);
+  assert.ok(week.points >= week.before);
+  const chips = [played("freehit", 2, 19), played("bboost", 1, 19)];
+  const plan = seasonPlan(advisor, { ...state, chip: "freehit" }, chips, 17, 22);
+  assert.deepEqual(plan.weeks[0].moves, [], "no permanent transfers in a Free Hit week");
+  assert.equal(plan.weeks[1].free, state.free, "free transfers are kept");
+  for (const m of plan.weeks[1].moves) assert.ok(state.ids.includes(m.out), "later moves start from the real team");
+  assert.deepEqual(plan.chips.map((c) => c.name), ["bboost"], "the chip isn't suggested again");
+  assert.ok(plan.chips[0].gw > 17, "one chip a week");
+});
+
+test("Wildcard: the new squad is permanent", () => {
+  const plan = seasonPlan(advisor, { ...state, chip: "wildcard" }, [played("wildcard", 2, 19)], 17, 22);
+  const squad = advisor.unlimited(state, 0, 6);
+  for (const m of plan.weeks[1].moves) assert.ok(squad.ids.includes(m.out));
+});
+
+test("Bench Boost counts all 15, Triple Captain counts the captain three times", () => {
+  const all = ids.reduce((sum, id) => sum + advisor.at(id, 0), 0);
+  const l = advisor.lineup(ids, 0);
+  assert.ok(Math.abs(advisor.lineup(ids, 0, "bboost").points - (all + advisor.at(l.captain, 0))) < 1e-9);
+  assert.ok(Math.abs(advisor.lineup(ids, 0, "3xc").points - l.points - advisor.at(l.captain, 0)) < 1e-9);
+  for (const chip of ["bboost", "3xc", null])
+    assert.ok(Math.abs(advisor.value(ids, 0, 1, 1, chip) - advisor.lineup(ids, 0, chip).points) < 1e-9);
+});
+
+test("a Free Hit team that is already best gets no changes", () => {
+  const best = advisor.unlimited(state, 0, 1);
+  const again = chipWeek(advisor, state, "freehit", best);
+  assert.ok(again.mine!.fixed - again.mine!.points < 0.1);
 });

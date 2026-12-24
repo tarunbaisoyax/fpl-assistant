@@ -82,7 +82,10 @@ export async function getFplData(): Promise<FplData> {
   ]);
   if (!config || players.length === 0) throw new Error("The database is empty. Run the ingest first.");
 
-  const next = gameweeks.find((g) => g.is_next);
+  // By the clock, not FPL's flag: the flag only moves when our next fetch runs,
+  // which can be hours after a deadline.
+  const now = Date.now();
+  const next = gameweeks.find((g) => new Date(g.deadline_time).getTime() > now);
   const upcoming: FplData["upcoming"] = {};
   if (next) {
     const fixtures = await read<FixtureRow[]>(

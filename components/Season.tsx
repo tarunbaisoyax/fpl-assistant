@@ -13,11 +13,12 @@ type Props = {
   teams: Map<number, Team>;
   players: Map<number, Player>;
   owned: number[];
+  playing: string | null; // chip for the next gameweek
   scored: number; // points so far
   plan: { answer: Answers["season"] | null; stale: boolean; failed: boolean };
 };
 
-export default function Season({ data, teams, players, owned, scored, plan }: Props) {
+export default function Season({ data, teams, players, owned, playing, scored, plan }: Props) {
   if (plan.failed) return <Failed />;
   if (!plan.answer) return <Working>Planning every gameweek to the end of the season…</Working>;
   const { weeks, chips } = plan.answer;
@@ -45,7 +46,10 @@ export default function Season({ data, teams, players, owned, scored, plan }: Pr
           <li key={w.gw} className="grid grid-cols-[3.25rem_1fr_auto] items-baseline gap-x-3 border-t border-line/60 py-2 text-base leading-5">
             <span className="font-semibold">GW{w.gw}</span>
             <span>
-              {w.moves.length === 0
+              {w.gw === next && playing && <span className="block font-semibold">Play {chipName(playing)}.</span>}
+              {w.gw === next && (playing === "freehit" || playing === "wildcard")
+                ? <span className="text-muted">{playing === "freehit" ? "Your usual team returns the week after." : "Rebuild the whole squad."}</span>
+                : w.moves.length === 0
                 ? <span className="text-muted">No transfers. {w.free < data.rules.maxFreeTransfers ? "Save the free one." : "Nothing worth buying."}</span>
                 : <ul>{w.moves.map((m) => <li key={m.out}><span className="text-muted">{name(m.out)} out, </span><strong className="font-semibold">{name(m.in)}</strong> in</li>)}</ul>}
             </span>

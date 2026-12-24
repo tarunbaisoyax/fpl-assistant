@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useMemo, useSyncExternalStore } from "react";
-import { emptySquad, type Rules, type Squad } from "./squad";
+import { emptySquad, type Lineup, type Rules, type Squad } from "./squad";
 
 // Squads live in this browser's localStorage. The key includes the season
 // because FPL reuses player ids: last season's squad would load as strangers.
@@ -78,6 +78,47 @@ export function useLastTeam() {
       return null;
     }
   }, [raw]);
+}
+
+// What FPL keeps private until the deadline, so the user has to tell us.
+export type ThisWeek = {
+  chip: string | null;
+  // The team as it stands now, if they have already changed it.
+  team: (Lineup & { ids: number[]; sell: Record<number, number>; bank: number; made: number }) | null;
+};
+const NOTHING: ThisWeek = { chip: null, team: null };
+export const weekKey = (season: string, teamId: number, gw: number) => `fpl-week-${season}-${teamId}-${gw}`;
+
+export function useThisWeek(key: string | null) {
+  const raw = useSyncExternalStore<string | null | undefined>(
+    subscribe,
+    () => {
+      try {
+        return key ? localStorage.getItem(key) : null;
+      } catch {
+        return null;
+      }
+    },
+    () => undefined,
+  );
+  const week = useMemo<ThisWeek>(() => {
+    try {
+      const saved = JSON.parse(raw ?? "") as ThisWeek;
+      return saved.team && saved.team.ids.length !== 15 ? NOTHING : { ...NOTHING, ...saved };
+    } catch {
+      return NOTHING;
+    }
+  }, [raw]);
+  return { week, ready: raw !== undefined };
+}
+
+export function saveThisWeek(key: string, week: ThisWeek) {
+  try {
+    localStorage.setItem(key, JSON.stringify(week));
+  } catch {
+    // storage blocked: the page still works, it just can't remember
+  }
+  listeners.forEach((notify) => notify());
 }
 
 export function rememberTeam(id: number, name: string) {

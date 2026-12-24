@@ -36,6 +36,7 @@ type Props = {
   blocked: (p: Player) => string | null;
   onAdd: (p: Player) => void;
   onRemove: (p: Player) => void;
+  oneWeek: boolean; // Free Hit: only the next gameweek matters
   open: number | null; // the player whose details are showing
   onOpen: (p: Player) => void;
   children?: React.ReactNode; // their details
@@ -43,13 +44,13 @@ type Props = {
 
 export default function PlayerTable({
   players, positions, teams, teamById, upcoming, nextGw, position, onPosition,
-  picked, replacing, blocked, onAdd, onRemove, open, onOpen, children,
+  picked, replacing, blocked, onAdd, onRemove, oneWeek, open, onOpen, children,
 }: Props) {
   const [query, setQuery] = useState("");
   const [team, setTeam] = useState(0);
   const [maxPrice, setMaxPrice] = useState(0);
   const [onlyAllowed, setOnlyAllowed] = useState(false);
-  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "six", desc: true });
+  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: oneWeek ? "next" : "six", desc: true });
   const [limit, setLimit] = useState(PAGE);
 
   const searchable = useMemo(

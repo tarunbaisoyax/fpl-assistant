@@ -13,12 +13,13 @@ type Props = {
   players: Map<number, Player>;
   state: State | null; // null until the squad has 15 players
   owned: boolean;
+  weeks: number; // how long the squad lasts: 1 for a Free Hit, otherwise 6
   onSwap: (out: number, into: number) => void;
   onClose: () => void;
 };
 
 // Everything about one player, and whether they suit this squad.
-export default function PlayerCard({ player: p, data, teams, players, state, owned, onSwap, onClose }: Props) {
+export default function PlayerCard({ player: p, data, teams, players, state, owned, weeks, onSwap, onClose }: Props) {
   const position = data.rules.positions.find((x) => x.id === p.pos)!.name;
   return (
     <section aria-label={`About ${p.name}`} className="border-b border-line p-3">
@@ -40,17 +41,19 @@ export default function PlayerCard({ player: p, data, teams, players, state, own
         {state === null
           ? <p className="text-base text-muted">Pick all 15 players and this will tell you whether {p.name} improves your squad.</p>
           : owned
-            ? <Owned p={p} data={data} players={players} state={state} onSwap={onSwap} />
-            : <Fit p={p} data={data} teams={teams} players={players} state={state} onSwap={onSwap} />}
+            ? <Owned p={p} weeks={weeks} data={data} players={players} state={state} onSwap={onSwap} />
+            : <Fit p={p} weeks={weeks} data={data} teams={teams} players={players} state={state} onSwap={onSwap} />}
       </div>
     </section>
   );
 }
 
-type PartProps = Pick<Props, "data" | "players" | "onSwap"> & { p: Player; state: State };
+type PartProps = Pick<Props, "data" | "players" | "onSwap"> & { p: Player; state: State; weeks: number };
 
-function Fit({ p, data, teams, players, state, onSwap }: PartProps & { teams: Map<number, Team> }) {
-  const { answer, stale, failed } = useAdvice<"fit">(data, { kind: "fit", state, player: p.id });
+const over = (weeks: number) => (weeks === 1 ? "this gameweek" : "over six gameweeks");
+
+function Fit({ p, data, teams, players, state, weeks, onSwap }: PartProps & { teams: Map<number, Team> }) {
+  const { answer, stale, failed } = useAdvice<"fit">(data, { kind: "fit", state, player: p.id, weeks });
   if (failed) return <p className="text-base">Couldn&apos;t check this player. Close this and try again.</p>;
   if (!answer || stale) return <p className="text-base text-muted">Checking how he fits your squad…</p>;
   const name = (id: number) => players.get(id)?.name ?? "Unknown player";
@@ -60,41 +63,42 @@ function Fit({ p, data, teams, players, state, onSwap }: PartProps & { teams: Ma
     return <Verdict title="Doesn't fit: club limit">You already have {data.rules.clubLimit} players from {teams.get(p.team)?.name}. Sell one of them first.</Verdict>;
 
   // A better swap exists, but there isn't the money for it.
-  const wish = ifMoney && ifMoney.short > 0 && ifMoney.gain > Math.max(1, best?.gain ?? -99) + 1 ? ifMoney : null;
+  const wish = ifMoney && ifMoney.short > 0 && ifMoney.gain > Math.max(weeks === 1 ? 0.3 : 1, best?.gain ?? -99) + (weeks === 1 ? 0.3 : 1) ? ifMoney : null;
   if (!best)
     return (
       <Verdict title="Doesn't fit: too expensive">
-        You are {money(ifMoney!.short)} short, even selling {name(ifMoney!.out)}. {ifMoney!.gain > 1
-          ? `He would add ${pts(ifMoney!.gain)} points over six gameweeks, so consider downgrading someone else to pay for him.`
+        You are {money(ifMoney!.short)} short, even selling {name(ifMoney!.out)}. {ifMoney!.gain > (weeks === 1 ? 0.3 : 1)
+          ? `He would add ${pts(ifMoney!.gain)} points ${over(weeks)}, so consider downgrading someone else to pay for him.`
           : "He wouldn't add much anyway."}
       </Verdict>
     );
 
+  const [strong, good, same] = weeks === 1 ? [1.5, 0.5, -0.2] : [4, 1.5, -0.5];
   const title =
-    best.gain >= 4 ? "Strong fit" : best.gain >= 1.5 ? "Good fit" : best.gain > -0.5 ? "No real difference" : "Not an upgrade";
+    best.gain >= strong ? "Strong fit" : best.gain >= good ? "Good fit" : best.gain > same ? "No real difference" : "Not an upgrade";
   return (
     <Verdict
       title={title}
-      action={<button type="button" className={best.gain >= 1.5 ? mainButton : quietButton} onClick={() => onSwap(best.out, p.id)}>Swap for {name(best.out)}</button>}
+      action={<button type="button" className={best.gain >= good ? mainButton : quietButton} onClick={() => onSwap(best.out, p.id)}>Swap for {name(best.out)}</button>}
     >
-      {best.gain > -0.5
-        ? `Best swapped for ${name(best.out)}: ${signed(best.gain)} points over six gameweeks, ${signed(best.next)} next gameweek. `
-        : `Even the best swap, for ${name(best.out)}, loses ${pts(-best.gain)} points over six gameweeks. `}
-      {best.starts >= 5 ? "He would start for you nearly every week." : best.starts > 0 ? `He would start for you in ${best.starts} of the six.` : "He would sit on your bench."}
+      {best.gain > same
+        ? `Best swapped for ${name(best.out)}: ${signed(best.gain)} points ${over(weeks)}${weeks === 1 ? "" : `, ${signed(best.next)} next gameweek`}. `
+        : `Even the best swap, for ${name(best.out)}, loses ${pts(-best.gain)} points ${over(weeks)}. `}
+      {weeks === 1 ? (best.starts ? "He would start for you." : "He would sit on your bench.") : best.starts >= 5 ? "He would start for you nearly every week." : best.starts > 0 ? `He would start for you in ${best.starts} of the six.` : "He would sit on your bench."}
       {wish && ` For ${money(wish.short)} more you could swap him for ${name(wish.out)} instead, worth ${signed(wish.gain)}.`}
     </Verdict>
   );
 }
 
-function Owned({ p, data, players, state, onSwap }: PartProps) {
-  const { answer, stale, failed } = useAdvice<"analyse">(data, { kind: "analyse", state });
+function Owned({ p, data, players, state, weeks, onSwap }: PartProps) {
+  const { answer, stale, failed } = useAdvice<"analyse">(data, { kind: "analyse", state, weeks });
   if (failed) return <p className="text-base">Couldn&apos;t check this player. Close this and try again.</p>;
   if (!answer || stale) return <p className="text-base text-muted">Looking for better options…</p>;
-  const swaps = answer.players.find((x) => x.id === p.id)?.swaps.filter((s) => s.gain >= 0.5) ?? [];
+  const swaps = answer.players.find((x) => x.id === p.id)?.swaps.filter((s) => s.gain >= (weeks === 1 ? 0.2 : 0.5)) ?? [];
   if (swaps.length === 0) return <Verdict title="Keep him">Nobody you can afford is forecast to do better for your team.</Verdict>;
   return (
-    <Verdict title={swaps[0].gain >= 2 ? "Worth replacing" : "Fine to keep"}>
-      Best replacements you can afford, by points added over six gameweeks:
+    <Verdict title={swaps[0].gain >= (weeks === 1 ? 0.7 : 2) ? "Worth replacing" : "Fine to keep"}>
+      Best replacements you can afford, by points added {over(weeks)}:
       <span className="mt-1.5 flex flex-wrap gap-2">
         {swaps.map((s) => (
           <button key={s.in} type="button" className={quietButton} onClick={() => onSwap(p.id, s.in)}>

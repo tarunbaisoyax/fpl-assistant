@@ -55,11 +55,13 @@ export type Lineup = Pick<Squad, "xi" | "bench" | "captain" | "vice">;
 // What makes planning transfers different from building from scratch: you sell
 // players for their selling price, and only some transfers are free.
 export type Plan = {
+  teamId?: number; // whose FPL team this is
   gameweek: number;
   freeTransfers: number;
   budget: number; // bank + every selling price
   sellPrices: Record<number, number>;
   start: Lineup;
+  chip?: string | null; // Free Hit and Wildcard make every transfer free
 };
 
 export type Players = Map<number, Player>;
@@ -92,8 +94,10 @@ export function transfersIn(squad: Squad) {
   if (!squad.plan) return null;
   const owned = squad.plan.sellPrices;
   const made = Object.keys(owned).length - pickedIds(squad).filter((id) => id in owned).length;
+  const unlimited = squad.plan.chip === "freehit" || squad.plan.chip === "wildcard";
+  if (unlimited) return { made, free: made, cost: 0, unlimited };
   const extra = Math.max(0, made - squad.plan.freeTransfers);
-  return { made, free: squad.plan.freeTransfers, cost: extra * POINTS_PER_HIT };
+  return { made, free: squad.plan.freeTransfers, cost: extra * POINTS_PER_HIT, unlimited };
 }
 
 // ---------------------------------------------------------------- formation

@@ -3,17 +3,19 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import Pitch, { fixtureText } from "./Pitch";
+import ChipSquad from "./ChipSquad";
 import NextGameweek from "./NextGameweek";
 import Season from "./Season";
 import SeasonChart from "./SeasonChart";
 import SquadAnalysis from "./SquadAnalysis";
+import ThisWeek from "./ThisWeek";
 import { listOf as list, pts, quietButton } from "./parts";
 import { limitsOf, poolOf, useAdvice } from "./useAdvice";
 import { Advisor, type State } from "@/lib/advice";
 import type { FplData } from "@/lib/data";
 import type { Team } from "@/lib/entry";
 import { money, type Lineup, type Player } from "@/lib/squad";
-import { rememberTeam, useSquads } from "@/lib/store";
+import { rememberTeam, saveThisWeek, useLastTeam, useSquads, useThisWeek, weekKey } from "@/lib/store";
 import { againstAverage, chipName } from "@/lib/team";
 
 const number = (n: number) => n.toLocaleString("en-GB");
@@ -27,7 +29,11 @@ const PAGES: [Page, string][] = [
 export default function TeamView({ data, team }: { data: FplData; team: Team }) {
   const router = useRouter();
   const store = useSquads(data.season, data.rules);
-  useEffect(() => rememberTeam(team.id, team.name), [team.id, team.name]);
+  // The first team opened becomes "My team". Looking at a rival doesn't replace it.
+  const mine = useLastTeam();
+  useEffect(() => {
+    if (store.ready && (mine === null || mine.id === team.id) && mine?.name !== team.name) rememberTeam(team.id, team.name);
+  }, [store.ready, mine, team.id, team.name]);
 
   const players = useMemo(() => new Map(data.players.map((p) => [p.id, p])), [data.players]);
   const teams = useMemo(() => new Map(data.teams.map((t) => [t.id, t])), [data.teams]);
@@ -44,23 +50,44 @@ export default function TeamView({ data, team }: { data: FplData; team: Team }) 
   const [keep, setKeep] = useState<number[]>([]);
   const [choice, setChoice] = useState<number | null>(null); // null = the recommended one
   const owned = useMemo(() => [...team.squad.xi, ...team.squad.bench].map((s) => s.id!), [team]);
+  const key = data.next ? weekKey(data.season, team.id, data.next.id) : null;
+  const { week, ready: weekReady } = useThisWeek(key);
+  const available = team.chips.filter((c) => c.played === null && data.next && c.start <= data.next.id && c.stop >= data.next.id).map((c) => c.name);
+  const chip = week.chip !== null && available.includes(week.chip) ? week.chip : null;
+  const unlimited = chip === "freehit" || chip === "wildcard" ? chip : null;
+  // The team as they say it stands now, if they have changed it.
+  const entered: State | null = useMemo(
+    () => (week.team ? { ids: week.team.ids, sell: week.team.sell, bank: week.team.bank, free: Math.max(0, team.freeTransfers - week.team.made) } : null),
+    [week, team],
+  );
+  // A Free Hit or Wildcard team is judged against the original squad.
   const state: State = useMemo(
-    () => ({ ids: owned, sell: plan.sellPrices, bank: team.bank, free: team.freeTransfers, keep }),
-    [owned, plan, team, keep],
+    () => (entered && !unlimited
+      ? { ...entered, keep, chip }
+      : { ids: owned, sell: plan.sellPrices, bank: team.bank, free: team.freeTransfers, keep, chip }),
+    [entered, unlimited, owned, plan, team, keep, chip],
   );
   const advisor = useMemo(() => new Advisor(poolOf(data), limitsOf(data)), [data]);
-  const advice = useAdvice<"advise">(data, canAdvise ? { kind: "advise", state } : null);
+  const asking = canAdvise && weekReady;
+  const advice = useAdvice<"advise">(data, asking && !unlimited ? { kind: "advise", state } : null);
   const remaining = Math.max(...data.gameweeks.map((g) => g.id)) - (data.next?.id ?? 0) + 1;
+  const chipResult = useAdvice<"chip">(data, asking && unlimited ? { kind: "chip", state, chip: unlimited, mine: entered } : null);
+  const [showBest, setShowBest] = useState(false);
   const season = useAdvice<"season">(
     // Asked for once the main advice is ready: the first page mentions chips too.
-    data, canAdvise && advice.answer ? { kind: "season", state, chips: team.chips, nextGw: data.next!.id, remaining } : null,
+    data, asking && (unlimited ? chipResult.answer : advice.answer)
+      ? { kind: "season", state, chips: team.chips, nextGw: data.next!.id, remaining, picked: unlimited ? entered : null } : null,
   );
   const analysis = useAdvice<"analyse">(data, canAdvise && page === "analysis" ? { kind: "analyse", state } : null);
 
   const options = advice.answer?.options ?? [];
   const chosen = Math.min(choice ?? options.findIndex((o) => o === advice.answer?.pick), options.length - 1);
   const moves = options[chosen]?.moves ?? [];
-  const lineup = canAdvise ? advisor.lineup(advisor.apply(state, moves).ids, 0) : null;
+  const showing = entered && !showBest ? "mine" : "best";
+  const chipIds = showing === "mine" ? entered!.ids : (chipResult.answer?.squad.ids ?? null);
+  const lineup = !canAdvise ? null
+    : unlimited ? (chipIds && advisor.lineup(chipIds, 0))
+      : advisor.lineup(advisor.apply(state, moves).ids, 0, chip);
 
   // On the advice page the pitch shows the suggested team; elsewhere, your own.
   const suggested: Lineup | null = lineup && {
@@ -69,20 +96,48 @@ export default function TeamView({ data, team }: { data: FplData; team: Team }) 
     captain: lineup.captain,
     vice: lineup.vice,
   };
-  const showSuggested = page === "next" && view !== "points" && advice.answer !== null && suggested !== null;
-  const onPitch: Lineup = showSuggested ? suggested : team.squad;
+  const showSuggested = page === "next" && view !== "points" && (unlimited ? chipResult.answer !== null && !chipResult.stale : advice.answer !== null) && suggested !== null;
+  const showEntered = !showSuggested && week.team !== null && !unlimited && view !== "points";
+  const onPitch: Lineup = showSuggested ? suggested : showEntered ? week.team! : team.squad;
 
   const captainPlayed = team.played.some((c) => c.event === team.squadFrom && c.name === "3xc") ? 3 : 2;
   const detail = (p: Player) => {
     if (view === "next") return fixtureText(data.upcoming[p.team]?.[0], teams);
     if (view === "points") return plural(p.gwPoints * (p.id === team.squad.captain ? captainPlayed : 1), "pt");
-    return `${pts((p.forecast[0] ?? 0) * (p.id === onPitch.captain ? 2 : 1))} pts`;
+    return `${pts((p.forecast[0] ?? 0) * (p.id === onPitch.captain ? (chip === "3xc" ? 3 : 2) : 1))} pts`;
+  };
+
+  // Free Hit and Wildcard teams are kept apart from the normal plan.
+  const planFor = {
+    ...team.squad,
+    ...(unlimited && { id: `${team.squad.id}-${unlimited}`, name: `${team.name}, GW${plan.gameweek} ${chipName(unlimited)}`.slice(0, 40) }),
+    plan: { ...plan, chip },
+  };
+  const edit = () => {
+    store.openPlan(planFor);
+    router.push("/builder");
+  };
+  const openBest = () => {
+    const best = advisor.lineup(chipResult.answer!.squad.ids, 0);
+    const slots = (ids: number[]) => ids.map((id) => ({ id, pos: advisor.byId.get(id)!.pos }));
+    store.openCopy({
+      ...planFor, id: `${planFor.id}-best`, name: `Best GW${plan.gameweek} ${chipName(unlimited!)}`,
+      xi: slots(best.xi).sort((a, b) => a.pos - b.pos), bench: slots(best.bench), captain: best.captain, vice: best.vice,
+    });
+    router.push("/builder");
+  };
+  const setChipPlan = (next: string | null) => {
+    // A Free Hit team isn't a normal team, so it doesn't carry over.
+    const changes = (c: string | null) => c === "freehit" || c === "wildcard" ? c : "";
+    saveThisWeek(key!, { chip: next, team: changes(next) === changes(chip) ? week.team : null });
+    setChoice(null);
+    setShowBest(false);
   };
 
   const tryIt = () => {
     if (moves.length && suggested)
-      store.openCopy({ ...team.squad, ...suggested, id: `${team.squad.id}-idea`, name: `${team.name}, GW${plan.gameweek} idea`.slice(0, 40) });
-    else store.openPlan(team.squad);
+      store.openCopy({ ...planFor, ...suggested, id: `${team.squad.id}-idea`, name: `${team.name}, GW${plan.gameweek} idea`.slice(0, 40) });
+    else store.openPlan(planFor);
     router.push("/builder");
   };
 
@@ -94,9 +149,9 @@ export default function TeamView({ data, team }: { data: FplData; team: Team }) 
 
   const nextGw = data.next?.id ?? null;
   const live = nextGw === null ? [] : team.chips.filter((c) => c.stop >= nextGw && c.start <= nextGw);
-  const usable = live.filter((c) => c.played === null);
+  const usable = live.filter((c) => c.played === null && c.name !== chip);
   const later = nextGw === null ? [] : team.chips.filter((c) => c.start > nextGw);
-  const planned = store.squads.some((s) => s.id === team.squad.id);
+  const planned = store.squads.some((s) => s.id === planFor.id);
   const nameOf = (id: number) => players.get(id)?.name ?? "Unknown player";
 
   const toggle = (on: boolean) =>
@@ -109,6 +164,9 @@ export default function TeamView({ data, team }: { data: FplData; team: Team }) 
           <div className="min-w-40 flex-1">
             <h1 className="text-2xl font-semibold leading-7">{team.name}</h1>
             <p className="text-base leading-5 text-muted">{team.manager}</p>
+            {mine && mine.id !== team.id && (
+              <button type="button" className="text-base font-medium underline underline-offset-4 hover:text-armband" onClick={() => rememberTeam(team.id, team.name)}>Make this my team</button>
+            )}
           </div>
           <div role="group" aria-label="Show under each player" className="flex rounded-md border border-line">
             {canAdvise && <button type="button" aria-pressed={view === "forecast"} onClick={() => setView("forecast")} className={toggle(view === "forecast")}>Forecast</button>}
@@ -116,20 +174,21 @@ export default function TeamView({ data, team }: { data: FplData; team: Team }) 
             {canShowPoints && <button type="button" aria-pressed={view === "points"} onClick={() => setView("points")} className={toggle(view === "points")}>GW{data.current} points</button>}
           </div>
           {data.next && (
-            <button type="button" disabled={!store.ready} className={quietButton} onClick={() => { store.openPlan(team.squad); router.push("/builder"); }}>
+            <button type="button" disabled={!store.ready} className={quietButton} onClick={edit}>
               {planned ? "Open my plan" : "Plan my own changes"}
             </button>
           )}
         </div>
-        <Pitch squad={onPitch} players={players} rules={data.rules} teams={teams} detail={detail} highlight={showSuggested ? new Set(moves.map((m) => m.in)) : undefined} />
+        <Pitch squad={onPitch} players={players} rules={data.rules} teams={teams} detail={detail} highlight={showSuggested ? new Set(unlimited ? chipIds!.filter((id) => !owned.includes(id)) : moves.map((m) => m.in)) : undefined} />
         <p className="text-sm leading-4 text-muted">
           {showSuggested
-            ? `Suggested team for GW${plan.gameweek}${moves.length ? ", new players in yellow" : ""}. `
-            : `Your squad at the GW${team.squadFrom} deadline. `}
-          {team.squadFrom !== latest.event
+            ? unlimited
+              ? `${showing === "mine" ? "Your" : "Best"} ${chipName(unlimited)} team for GW${plan.gameweek}, new players in yellow.`
+              : `Suggested team for GW${plan.gameweek}${moves.length ? ", new players in yellow" : ""}.`
+            : showEntered ? `The GW${plan.gameweek} team you entered.` : `Your squad at the GW${team.squadFrom} deadline. `}
+          {showSuggested || showEntered ? "" : team.squadFrom !== latest.event
             ? `You played your Free Hit in GW${latest.event}, so this is the squad you return to.`
-            : showSuggested ? "Already made transfers since GW" + team.squadFrom + "? Add them in the squad builder."
-              : "FPL keeps later transfers private until the next deadline."}
+            : "FPL keeps later transfers private until the next deadline."}
         </p>
       </section>
 
@@ -153,17 +212,31 @@ export default function TeamView({ data, team }: { data: FplData; team: Team }) 
           </div>
         )}
         <div role="tabpanel" id="advice" aria-labelledby={canAdvise ? `tab-${page}` : undefined} key={page} className="relative min-h-0 flex-1 p-4 lg:overflow-y-auto">
-        {page === "next" && (
+        {page === "next" && weekReady && data.next && (
+          <ThisWeek
+            gw={data.next.id} last={team.squadFrom} available={available} week={{ ...week, chip }}
+            onChip={setChipPlan} onEdit={edit}
+            onReset={() => { saveThisWeek(key!, { chip, team: null }); setChoice(null); }}
+          />
+        )}
+        {page === "next" && unlimited && (
+          <ChipSquad
+            data={data} players={players} chip={unlimited} result={chipResult} after={season.stale ? null : season.answer}
+            free={team.freeTransfers} last={team.squadFrom} lineup={lineup}
+            showing={showing} onShow={(w) => setShowBest(w === "best")} onOpen={openBest}
+          />
+        )}
+        {page === "next" && !unlimited && (
           <NextGameweek
-            data={data} teams={teams} players={players} advice={advice} free={team.freeTransfers}
+            data={data} teams={teams} players={players} advice={advice} free={state.free} playing={chip}
             chosen={chosen} onChoose={setChoice}
             keep={keep} onKeep={(ids) => { setKeep(ids); setChoice(null); }}
             onPlan={tryIt} lineup={lineup} chips={season.answer?.chips ?? null}
-            nextPoints={options.map((o) => advisor.lineup(advisor.apply(state, o.moves).ids, 0).points)}
+            nextPoints={options.map((o) => advisor.lineup(advisor.apply(state, o.moves).ids, 0, chip).points - o.paid)}
           />
         )}
-        {page === "plan" && <Season data={data} teams={teams} players={players} owned={owned} scored={latest.total_points} plan={season} />}
-        {page === "analysis" && <SquadAnalysis data={data} teams={teams} players={players} sell={plan.sellPrices} analysis={analysis} />}
+        {page === "plan" && <Season data={data} teams={teams} players={players} owned={unlimited === "wildcard" ? (season.answer?.finalIds ?? owned) : state.ids} playing={chip} scored={latest.total_points} plan={season} />}
+        {page === "analysis" && <SquadAnalysis data={data} teams={teams} players={players} sell={state.sell} analysis={analysis} />}
         {page === "history" && <div className="flex flex-col gap-4">
         <section aria-label="Season summary">
           <h2 className="text-3xl font-semibold leading-8">{verdict}</h2>

@@ -125,10 +125,10 @@ test("a plan uses selling prices, and counts transfers and hits", () => {
   assert.equal(S.whyBlocked(s, player(90, 4, 20, 67), at, m(player(90, 4, 20, 67)), rules, club), null);
   assert.equal(S.whyBlocked(s, player(90, 4, 20, 68), at, m(player(90, 4, 20, 68)), rules, club), "£0.1m short");
   const one = S.addPlayer(s, player(90, 4, 20, 60), at);
-  assert.deepEqual(S.transfersIn(one), { made: 1, free: 1, cost: 0 });
+  assert.deepEqual(S.transfersIn(one), { made: 1, free: 1, cost: 0, unlimited: false });
   const two = S.addPlayer(one, player(91, 4, 19, 60), { area: "xi", i: at.i + 1 });
-  assert.deepEqual(S.transfersIn(two), { made: 2, free: 1, cost: 4 });
+  assert.deepEqual(S.transfersIn(two), { made: 2, free: 1, cost: 4, unlimited: false });
   // Bringing a sold player back undoes the transfer.
   const back = S.addPlayer(one, now.find((p) => p.id === s.xi[at.i].id)!, at);
-  assert.deepEqual(S.transfersIn(back), { made: 0, free: 1, cost: 0 });
+  assert.deepEqual(S.transfersIn(back), { made: 0, free: 1, cost: 0, unlimited: false });
 });

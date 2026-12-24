@@ -12,6 +12,7 @@ type Props = {
   players: Map<number, Player>;
   advice: { answer: Answers["advise"] | null; stale: boolean; failed: boolean };
   free: number;
+  playing: string | null; // Bench Boost or Triple Captain this week
   chosen: number; // which option is on screen
   onChoose: (n: number) => void;
   keep: number[];
@@ -25,7 +26,7 @@ type Props = {
 const WORDS = ["no", "one", "two", "three", "four", "five"];
 
 export default function NextGameweek({
-  data, teams, players, advice, free, chosen, onChoose, keep, onKeep, onPlan, lineup, chips, nextPoints,
+  data, teams, players, advice, free, playing, chosen, onChoose, keep, onKeep, onPlan, lineup, chips, nextPoints,
 }: Props) {
   if (advice.failed) return <Failed />;
   if (!advice.answer || !lineup) return <Working>Comparing thousands of possible transfers…</Working>;
@@ -51,7 +52,7 @@ export default function NextGameweek({
         <thead className="text-left text-sm text-muted">
           <tr>
             <th scope="col" className="pb-1 font-medium">Option</th>
-            <th scope="col" className="px-2 pb-1 text-right font-medium">GW{gw} forecast</th>
+            <th scope="col" className="px-2 pb-1 text-right font-medium">GW{gw} after hits</th>
             <th scope="col" className="px-2 pb-1 text-right font-medium">Over 6 gameweeks</th>
             <th scope="col" className="pb-1 pl-2 text-right font-medium">Points hit</th>
           </tr>
@@ -130,12 +131,13 @@ export default function NextGameweek({
 
       <h3 className="mt-6 text-xl font-semibold">Your line-up</h3>
       <p className="mt-1 max-w-prose text-base leading-6">
-        Captain <strong className="font-semibold">{player(lineup.captain).name}</strong> ({pts(player(lineup.captain).forecast[0])} expected, doubled), vice-captain{" "}
+        Captain <strong className="font-semibold">{player(lineup.captain).name}</strong> ({pts(player(lineup.captain).forecast[0])} expected, {playing === "3xc" ? "tripled" : "doubled"}), vice-captain{" "}
         <strong className="font-semibold">{player(lineup.vice).name}</strong> ({pts(player(lineup.vice).forecast[0])}). Bench{" "}
         {listOf(lineup.bench.map((id) => player(id).name))}, in that order. The pitch shows this team.
       </p>
 
-      {chips && <Chips chips={chips} gw={gw} />}
+      {playing && <p className="mt-3 max-w-prose text-base leading-6">This includes your {chipName(playing)}{playing === "bboost" ? ", so all 15 players count" : ""}.</p>}
+      {chips && <Chips chips={chips} gw={gw} playing={playing} />}
 
       <details className="mt-5 text-base leading-5">
         <summary className="cursor-pointer font-medium">How far to trust this</summary>
@@ -149,7 +151,7 @@ export default function NextGameweek({
   );
 }
 
-function Chips({ chips, gw }: { chips: NonNullable<Props["chips"]>; gw: number }) {
+function Chips({ chips, gw, playing }: { chips: NonNullable<Props["chips"]>; gw: number; playing: string | null }) {
   const now = chips.find((c) => c.gw === gw);
   const coming = chips.filter((c) => c.start <= gw && c.gw > gw).sort((a, b) => a.gw - b.gw);
   if (!now && coming.length === 0) return null;
@@ -159,7 +161,7 @@ function Chips({ chips, gw }: { chips: NonNullable<Props["chips"]>; gw: number }
       <p className="mt-1 max-w-prose text-base leading-6">
         {now
           ? <>Play your <strong className="font-semibold">{chipName(now.name)}</strong> this week, worth about {pts(now.gain)} points. </>
-          : "Don't play a chip this week. "}
+          : playing ? "" : "Don't play a chip this week. "}
         {coming.length > 0 && <>Plan {listOf(coming.map((c) => `${chipName(c.name)} for GW${c.gw}`))}. </>}
         See the season plan for the reasons.
       </p>

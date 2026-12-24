@@ -116,6 +116,7 @@ export async function getTeam(id: number, data: FplData): Promise<TeamResult> {
           name: `${entry.name}, GW${gameweek}`.slice(0, 40),
           ...lineup,
           plan: {
+            teamId: id,
             gameweek,
             freeTransfers: free,
             budget: bank + ids.reduce((sum, p) => sum + sellPrices[p], 0),
