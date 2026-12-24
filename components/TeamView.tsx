@@ -135,7 +135,7 @@ export default function TeamView({ data, team }: { data: FplData; team: Team }) 
 
       <div className="flex min-h-0 min-w-0 flex-col rounded-lg bg-panel">
         {canAdvise && (
-          <div role="tablist" aria-label="Team advice" className="flex shrink-0 overflow-x-auto border-b border-line px-2">
+          <div role="tablist" aria-label="Team advice" className="flex shrink-0 overflow-x-auto overflow-y-hidden border-b border-line px-2">
             {PAGES.map(([id, label]) => (
               <button
                 key={id}
@@ -145,7 +145,7 @@ export default function TeamView({ data, team }: { data: FplData; team: Team }) 
                 aria-selected={page === id}
                 aria-controls="advice"
                 onClick={() => setPage(id)}
-                className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2.5 text-base ${page === id ? "border-armband font-semibold" : "border-transparent text-muted hover:text-ink"}`}
+                className={`whitespace-nowrap border-b-2 px-3 py-2.5 text-base ${page === id ? "border-armband font-semibold" : "border-transparent text-muted hover:text-ink"}`}
               >
                 {label}
               </button>

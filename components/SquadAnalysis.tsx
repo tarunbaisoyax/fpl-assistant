@@ -35,7 +35,7 @@ export default function SquadAnalysis({ data, teams, players, sell, analysis }: 
   for (const { id } of a.players) {
     const p = player(id);
     if (p.news) risks.push(`${p.name}: ${p.news}.`);
-    else if (p.start < 0.5) risks.push(`${p.name} has a ${Math.round(p.start * 100)}% chance of starting GW${gw}, so he is little use as cover.`);
+    else if (p.start < 0.5) risks.push(`${p.name} is ${Math.round(p.start * 100)}% likely to start GW${gw}, so he is little use as cover.`);
   }
 
   return (

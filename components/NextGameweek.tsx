@@ -174,7 +174,7 @@ function reason(out: Player, into: Player): string {
   if (gap > 0) lines.push(`${into.name} is forecast ${pts(gap)} more points over six gameweeks.`);
   else lines.push(`${into.name} is forecast ${pts(-gap)} fewer points, but frees ${money(Math.max(0, out.price - into.price))} for the rest of the team.`);
   if (out.news) lines.push(`${out.name}: ${out.news}.`);
-  else if (out.start < 0.5) lines.push(`${out.name} has only a ${Math.round(out.start * 100)}% chance of starting.`);
+  else if (out.start < 0.5) lines.push(`${out.name} is only ${Math.round(out.start * 100)}% likely to start.`);
   if (into.news) lines.push(`Note on ${into.name}: ${into.news}.`);
   return lines.join(" ");
 }
