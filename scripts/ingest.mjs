@@ -3,6 +3,8 @@
 // Safe to re-run: every write is an upsert (insert, or update if the id exists).
 
 import { createClient } from '@supabase/supabase-js';
+import { forecastAll } from '../lib/forecast.ts';
+import { readScoring } from '../lib/model.ts';
 
 const FPL = process.env.FPL_API_BASE || 'https://fantasy.premierleague.com/api';
 const { SUPABASE_URL, SUPABASE_SECRET_KEY } = process.env;
@@ -166,6 +168,36 @@ const toFixture = (f) => ({
 
 const toChip = (c) => ({ id: c.id, name: c.name, start_gw: c.start_event, stop_gw: c.stop_event });
 
+// One gameweek's results for every player, from event/{id}/live.
+function toGames(gw, live, boot, fixtures) {
+  const teamOf = new Map(boot.elements.map((p) => [p.id, p.team]));
+  const sides = new Map(fixtures.map((f) => [f.id, [f.team_h, f.team_a]]));
+  return live.elements
+    .filter((e) => teamOf.has(e.id) && e.explain.length > 0)
+    .map((e) => {
+      const team = teamOf.get(e.id);
+      const s = e.stats;
+      return {
+        player_id: e.id,
+        gameweek_id: gw,
+        // If their club wasn't in that match, they have moved since.
+        team_id: e.explain.every((x) => sides.get(x.fixture)?.includes(team)) ? team : null,
+        minutes: s.minutes,
+        starts: s.starts,
+        points: s.total_points,
+        goals: s.goals_scored,
+        assists: s.assists,
+        xg: s.expected_goals,
+        xa: s.expected_assists,
+        saves: s.saves,
+        bonus: s.bonus,
+        defensive: s.defensive_contribution,
+        yellow: s.yellow_cards,
+        red: s.red_cards,
+      };
+    });
+}
+
 // ------------------------------------------------------------------ store ---
 
 async function upsert(table, rows) {
@@ -173,6 +205,57 @@ async function upsert(table, rows) {
   if (error) throw new Error(`Writing ${table} failed: ${error.message}`);
   console.log(`${table}: ${rows.length}`);
   return rows.length;
+}
+
+// Supabase returns at most 1,000 rows a time.
+async function readAll(table, order) {
+  const rows = [];
+  for (let from = 0; ; from += 1000) {
+    let query = db.from(table).select('*');
+    for (const column of order) query = query.order(column);
+    const { data, error } = await query.range(from, from + 999);
+    if (error) throw new Error(`Reading ${table} failed: ${error.message}`);
+    rows.push(...data);
+    if (data.length < 1000) return rows;
+  }
+}
+
+// Fetches any gameweek we don't have, plus the latest two, which can still
+// change: bonus points and corrections arrive after the final whistle.
+async function updateHistory(boot, fixtures) {
+  const latest = boot.events.find((e) => e.is_current)?.id ?? 0;
+  const stored = new Set((await readAll('player_gameweeks', ['gameweek_id', 'player_id'])).map((r) => r.gameweek_id));
+  let written = 0;
+  for (let gw = 1; gw <= latest; gw++) {
+    if (stored.has(gw) && gw < latest - 1) continue;
+    const rows = toGames(gw, await fetchFpl(`event/${gw}/live`), boot, fixtures);
+    if (rows.length) written += await upsert('player_gameweeks', rows);
+  }
+  return written;
+}
+
+async function updateForecasts(boot, fixtures) {
+  const next = boot.events.find((e) => e.is_next)?.id;
+  if (!next) return 0; // the season is over
+  const history = await readAll('player_gameweeks', ['gameweek_id', 'player_id']);
+  const games = history.map((r) => ({ ...r, player: r.player_id, team: r.team_id, gw: r.gameweek_id }));
+  const matches = fixtures.map((f) => ({
+    gw: f.event, home: f.team_h, away: f.team_a, homeScore: f.team_h_score, awayScore: f.team_a_score,
+    finished: f.finished_provisional ?? f.finished, kickoff: f.kickoff_time,
+  }));
+  const people = boot.elements.map((p) => ({
+    id: p.id, team: p.team, pos: p.element_type, price: p.now_cost,
+    status: p.can_select ? p.status : 'u', chance: p.chance_of_playing_next_round, news: p.news,
+  }));
+  const { players, teams } = forecastAll(
+    games, matches, people, readScoring(boot.game_config.scoring), next, new Date(),
+  );
+  await upsert('player_forecasts', players);
+  await upsert('team_forecasts', teams);
+  await upsert('forecast_log', players.map((p) => ({
+    gameweek_id: next, player_id: p.player_id, points: p.points[0],
+  })));
+  return players.length;
 }
 
 async function assertSameSeason(season) {
@@ -218,6 +301,8 @@ try {
   );
   counts.fixtures = await upsert('fixtures', fixtures.map(toFixture));
   counts.chips = await upsert('chips', boot.chips.map(toChip));
+  counts.player_gameweeks = await updateHistory(boot, fixtures);
+  counts.player_forecasts = await updateForecasts(boot, fixtures);
   await upsert('game_config', [
     {
       id: 1,
