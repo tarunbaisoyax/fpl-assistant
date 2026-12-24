@@ -55,6 +55,40 @@ function parse(raw: string | null, rules: Rules): Saved {
 
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
+const LAST_TEAM = "fpl-last-team";
+
+// The last team someone looked up, so they only type their ID once.
+export function useLastTeam() {
+  const raw = useSyncExternalStore<string | null | undefined>(
+    subscribe,
+    () => {
+      try {
+        return localStorage.getItem(LAST_TEAM);
+      } catch {
+        return null;
+      }
+    },
+    () => undefined,
+  );
+  return useMemo(() => {
+    try {
+      const team = JSON.parse(raw ?? "") as { id: number; name: string };
+      return Number.isInteger(team.id) ? team : null;
+    } catch {
+      return null;
+    }
+  }, [raw]);
+}
+
+export function rememberTeam(id: number, name: string) {
+  try {
+    localStorage.setItem(LAST_TEAM, JSON.stringify({ id, name }));
+    listeners.forEach((notify) => notify());
+  } catch {
+    // storage blocked: they will just have to type the ID again
+  }
+}
+
 export function useSquads(season: string, rules: Rules) {
   const key = `fpl-squads-${season}`;
   // undefined while the server renders: it cannot see this browser's storage.
@@ -75,6 +109,14 @@ export function useSquads(season: string, rules: Rules) {
     update: (next: Squad) =>
       save({ ...saved, squads: saved.squads.map((s) => (s.id === next.id ? next : s)) }),
     open: (id: string) => save({ ...saved, activeId: id }),
+    // Opens the plan for an imported team, creating it the first time. An
+    // existing plan keeps its changes but gets today's prices.
+    openPlan: (fresh: Squad) => {
+      const old = saved.squads.find((s) => s.id === fresh.id);
+      const plan = old ? { ...old, plan: fresh.plan } : fresh;
+      const rest = saved.squads.filter((s) => s.id !== fresh.id);
+      save({ activeId: fresh.id, squads: [...rest, plan] });
+    },
     create: () => {
       const fresh = emptySquad(rules, newId(), `Squad ${saved.squads.length + 1}`);
       save({ activeId: fresh.id, squads: [...saved.squads, fresh] });

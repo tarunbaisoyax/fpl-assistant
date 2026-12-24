@@ -5,8 +5,8 @@ import "@fontsource/barlow-semi-condensed/600.css";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "FPL Assistant: squad builder",
-  description: "Build and compare Fantasy Premier League squads. Unofficial.",
+  title: { default: "FPL Assistant", template: "%s, FPL Assistant" },
+  description: "Import your Fantasy Premier League team, see how your season is going and plan transfers. Unofficial.",
 };
 
 export default function RootLayout({

@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Pitch from "./Pitch";
+import Header from "./Header";
+import Pitch, { fixtureText } from "./Pitch";
 import PlayerTable from "./PlayerTable";
 import type { FplData } from "@/lib/data";
 import * as S from "@/lib/squad";
@@ -18,22 +19,20 @@ export default function SquadBuilder({ data }: { data: FplData }) {
   const teamById = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
   const clubName = useCallback((id: number) => teamById.get(id)?.name ?? "this club", [teamById]);
 
-  const [selected, setSelected] = useState<S.SlotRef | null>(null);
-  const [subbing, setSubbing] = useState(false);
+  // Next.js keeps this page's state when you visit another and come back, so a
+  // selection only counts for the squad it was made in.
+  const [selection, setSelection] = useState<{ squad: string; ref: S.SlotRef; subbing: boolean } | null>(null);
+  const active = selection?.squad === squad.id ? selection : null;
+  const selected = active?.ref ?? null;
+  const subbing = active?.subbing ?? false;
   const [position, setPosition] = useState<number | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const deselect = () => {
-    setSelected(null);
-    setSubbing(false);
-  };
+  const deselect = () => setSelection(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setSelected(null);
-        setSubbing(false);
-      }
+      if (e.key === "Escape") setSelection(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -42,7 +41,10 @@ export default function SquadBuilder({ data }: { data: FplData }) {
   const slot = selected && S.slotAt(squad, selected);
   const current = slot?.id != null ? (players.get(slot.id) ?? null) : null;
   const picked = useMemo(() => new Set(S.pickedIds(squad)), [squad]);
-  const bank = rules.budget - S.spent(squad, players);
+  const transfers = S.transfersIn(squad);
+  const bank = S.budgetOf(squad, rules) - S.spent(squad, players);
+  const changed = squad.plan && JSON.stringify([squad.xi, squad.bench, squad.captain, squad.vice]) !==
+    JSON.stringify([squad.plan.start.xi, squad.plan.start.bench, squad.plan.start.captain, squad.plan.start.vice]);
   const issues = S.problems(squad, players, rules, clubName);
 
   // On a phone the list sits below the pitch, so bring it into view.
@@ -63,7 +65,7 @@ export default function SquadBuilder({ data }: { data: FplData }) {
       return;
     }
     const target = S.slotAt(squad, ref);
-    setSelected(ref);
+    setSelection({ squad: squad.id, ref, subbing: false });
     setPosition(target.pos);
     if (target.id === null) showList();
   };
@@ -90,16 +92,15 @@ export default function SquadBuilder({ data }: { data: FplData }) {
   };
 
   return (
-    <div className="mx-auto flex min-h-dvh max-w-[1800px] flex-col gap-3 p-3 lg:h-dvh lg:min-h-[38rem]">
-      <header className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <h1 className="text-xl font-semibold">FPL Assistant</h1>
+    <div className="mx-auto flex min-h-dvh max-w-[1800px] flex-col gap-3 p-3 lg:h-dvh lg:min-h-[40rem] xl:min-h-[37.5rem]">
+      <Header page="builder">
         <div className="flex flex-wrap items-center gap-2">
           {store.squads.length > 1 && (
             <select
               value={squad.id}
               onChange={(e) => switchSquad(() => store.open(e.target.value))}
               aria-label="Open squad"
-              className="h-8 max-w-44 rounded-md border border-line bg-page px-2 text-base"
+              className="h-8 max-w-36 rounded-md border border-line bg-page px-2 text-base"
             >
               {store.squads.map((s) => <option key={s.id} value={s.id}>{s.name || "Untitled squad"}</option>)}
             </select>
@@ -111,7 +112,7 @@ export default function SquadBuilder({ data }: { data: FplData }) {
             maxLength={40}
             placeholder="Untitled squad"
             aria-label="Squad name"
-            className="h-8 w-44 rounded-md border border-line bg-panel px-2 text-base font-medium"
+            className="h-8 w-40 rounded-md border border-line bg-panel px-2 text-base font-medium"
           />
           <button type="button" className={quiet} disabled={!ready} onClick={() => switchSquad(store.create)}>New</button>
           <button type="button" className={quiet} disabled={!ready} onClick={() => switchSquad(store.duplicate)}>Duplicate</button>
@@ -130,14 +131,15 @@ export default function SquadBuilder({ data }: { data: FplData }) {
         {ready && (
           <p className="text-base text-muted lg:ml-auto">
             {next && <>GW{next.id} deadline <span className="text-ink">{when(next.deadline)}</span>. </>}
-            Data from {when(data.syncedAt)}.
+            <span className="xl:hidden min-[1440px]:inline">Data from {when(data.syncedAt)}.</span>
           </p>
         )}
-      </header>
+      </Header>
+      <h1 className="sr-only">Squad builder</h1>
 
       <main className="grid flex-1 gap-3 lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
         <section aria-label="Your squad" className="flex min-h-0 flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-lg bg-panel px-3 py-2">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-panel px-3 py-2">
             <p className="text-base">
               <span className={`text-2xl font-semibold tabular-nums ${bank < 0 ? "text-bad" : ""}`}>
                 {bank < 0 ? `−${S.money(-bank)}` : S.money(bank)}
@@ -147,7 +149,14 @@ export default function SquadBuilder({ data }: { data: FplData }) {
             <p className="text-base">
               <span className="text-2xl font-semibold tabular-nums">{picked.size}</span> of {squad.xi.length + squad.bench.length} picked
             </p>
-            <label className="ml-auto flex items-center gap-2 text-base">
+            {transfers && (
+              <p className="text-base">
+                <span className="text-2xl font-semibold tabular-nums">{transfers.made}</span>{" "}
+                {transfers.made === 1 ? "transfer" : "transfers"}, {transfers.free} free
+                {transfers.cost > 0 && <strong className="font-semibold text-bad">, costs {transfers.cost} pts</strong>}
+              </p>
+            )}
+            <label className="flex sm:ml-auto items-center gap-2 text-base">
               Formation
               <select
                 value={S.formationOf(squad, rules)}
@@ -172,7 +181,7 @@ export default function SquadBuilder({ data }: { data: FplData }) {
             ) : current && selected ? (
               <>
                 <div className="min-w-32 flex-1 leading-5">
-                  <p className="text-base font-semibold">{current.name} <span className="font-normal text-muted">{S.money(current.price)}</span></p>
+                  <p className="text-base font-semibold">{current.name} <span className="font-normal text-muted">{S.money(current.price)}{squad.plan?.sellPrices[current.id] !== undefined && `, sells for ${S.money(S.priceIn(squad, current))}`}</span></p>
                   {current.news && <p className="text-sm leading-4 text-warn">{current.news}</p>}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -182,7 +191,7 @@ export default function SquadBuilder({ data }: { data: FplData }) {
                   {selected.area === "xi" && squad.vice !== current.id && (
                     <button type="button" className={quiet} onClick={() => update(S.setVice(squad, current.id))}>Vice</button>
                   )}
-                  <button type="button" className={quiet} onClick={() => setSubbing(true)}>
+                  <button type="button" className={quiet} onClick={() => setSelection({ squad: squad.id, ref: selected, subbing: true })}>
                     {selected.area === "xi" ? "Bench" : "Move"}
                   </button>
                   <button type="button" className={`${quiet} lg:hidden`} onClick={showList}>Replace</button>
@@ -192,9 +201,16 @@ export default function SquadBuilder({ data }: { data: FplData }) {
             ) : !ready ? (
               <p className="text-base text-muted">Loading your saved squad…</p>
             ) : issues.length > 0 ? (
-              <p className="text-base">{issues.join(". ")}.</p>
+              <p className="flex-1 text-base">{issues.join(". ")}.</p>
             ) : (
-              <p className="text-base font-medium">This squad is complete and within the rules.</p>
+              <p className="flex-1 text-base font-medium">
+                {transfers?.made === 0 ? "This is your current team. Choose a player to replace or move them." : "This squad is complete and within the rules."}
+              </p>
+            )}
+            {ready && squad.plan && !current && !subbing && changed && (
+              <button type="button" className={quiet} onClick={() => switchSquad(() => update({ ...squad, ...squad.plan!.start }))}>
+                Undo all changes
+              </button>
             )}
           </div>
 
@@ -203,7 +219,7 @@ export default function SquadBuilder({ data }: { data: FplData }) {
             players={players}
             rules={rules}
             teams={teamById}
-            nextMatches={(team) => upcoming[team]?.[0] ?? []}
+            detail={(p) => fixtureText(upcoming[p.team]?.[0], teamById)}
             selected={selected}
             canTake={subbing && selected ? (ref) => S.canSwap(squad, selected, ref, rules) : null}
             onSlot={onSlot}

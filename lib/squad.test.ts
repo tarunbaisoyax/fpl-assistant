@@ -5,6 +5,7 @@ import * as S from "./squad.ts";
 const rules: S.Rules = {
   budget: 1000,
   clubLimit: 3,
+  maxFreeTransfers: 5,
   positions: [
     { id: 1, name: "Goalkeeper", short: "GKP", count: 2, min: 1, max: 1 },
     { id: 2, name: "Defender", short: "DEF", count: 5, min: 3, max: 5 },
@@ -14,7 +15,7 @@ const rules: S.Rules = {
 };
 const club = (t: number) => `Club ${t}`;
 const player = (id: number, pos: number, team: number, price = 50): S.Player => ({
-  id, pos, team, price, name: `P${id}`, fullName: `P${id}`, form: 0, points: 0, owned: 0,
+  id, pos, team, price, name: `P${id}`, fullName: `P${id}`, form: 0, points: 0, owned: 0, gwPoints: 0,
   status: "a", chance: null, news: "", selectable: true,
 });
 // 15 legal players: ids 1-2 GKP, 3-7 DEF, 8-12 MID, 13-15 FWD, two per club
@@ -109,4 +110,25 @@ test("armbands: passed on when subbed, vice steps up when the captain is removed
 test("a price rise after saving is reported", () => {
   const dear = legal.map((p) => ({ ...p, price: 67 }));
   assert.ok(S.problems(full(), mapOf(dear), rules, club).includes("£0.5m over budget"));
+});
+
+test("a plan uses selling prices, and counts transfers and hits", () => {
+  const now = legal.map((p) => ({ ...p, price: 70 })); // each bought at 60, sells at 65
+  const sellPrices = Object.fromEntries(now.map((p) => [p.id, 65]));
+  const base = full();
+  const s: S.Squad = {
+    ...base,
+    plan: { gameweek: 17, freeTransfers: 1, budget: 15 * 65 + 2, sellPrices, start: base },
+  };
+  const m = (p: S.Player) => mapOf([...now, p]);
+  const at = { area: "xi", i: s.xi.findIndex((x) => x.pos === 4) } as S.SlotRef;
+  assert.equal(S.whyBlocked(s, player(90, 4, 20, 67), at, m(player(90, 4, 20, 67)), rules, club), null);
+  assert.equal(S.whyBlocked(s, player(90, 4, 20, 68), at, m(player(90, 4, 20, 68)), rules, club), "£0.1m short");
+  const one = S.addPlayer(s, player(90, 4, 20, 60), at);
+  assert.deepEqual(S.transfersIn(one), { made: 1, free: 1, cost: 0 });
+  const two = S.addPlayer(one, player(91, 4, 19, 60), { area: "xi", i: at.i + 1 });
+  assert.deepEqual(S.transfersIn(two), { made: 2, free: 1, cost: 4 });
+  // Bringing a sold player back undoes the transfer.
+  const back = S.addPlayer(one, now.find((p) => p.id === s.xi[at.i].id)!, at);
+  assert.deepEqual(S.transfersIn(back), { made: 0, free: 1, cost: 0 });
 });

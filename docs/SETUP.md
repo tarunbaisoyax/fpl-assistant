@@ -26,6 +26,8 @@ The trailing `/.` in the cp line matters: it includes the hidden `.github` folde
       app/                      the page
       components/               pitch, player table, squad builder
       lib/squad.ts              every squad rule, with tests in squad.test.ts
+      lib/team.ts               free transfers, selling prices, chips, with tests
+      lib/entry.ts              reads one FPL team by ID, cached for 10 minutes
       lib/data.ts               reads Supabase, cached for 30 minutes
       lib/store.ts              saves squads in the browser
       scripts/ingest.mjs        FPL -> Supabase

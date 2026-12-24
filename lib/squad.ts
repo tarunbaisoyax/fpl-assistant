@@ -11,6 +11,7 @@ export type Player = {
   form: number;
   points: number;
   owned: number;
+  gwPoints: number; // points in the current gameweek
   status: string;
   chance: number | null;
   news: string;
@@ -26,7 +27,7 @@ export type Position = {
   max: number;
 };
 
-export type Rules = { budget: number; clubLimit: number; positions: Position[] };
+export type Rules = { budget: number; clubLimit: number; maxFreeTransfers: number; positions: Position[] };
 
 export type Slot = { pos: number; id: number | null };
 export type SlotRef = { area: "xi" | "bench"; i: number };
@@ -38,6 +39,19 @@ export type Squad = {
   bench: Slot[]; // always 4, goalkeeper first, then outfield in order
   captain: number | null;
   vice: number | null;
+  plan?: Plan; // only on squads imported from FPL
+};
+
+export type Lineup = Pick<Squad, "xi" | "bench" | "captain" | "vice">;
+
+// What makes planning transfers different from building from scratch: you sell
+// players for their selling price, and only some transfers are free.
+export type Plan = {
+  gameweek: number;
+  freeTransfers: number;
+  budget: number; // bank + every selling price
+  sellPrices: Record<number, number>;
+  start: Lineup;
 };
 
 export type Players = Map<number, Player>;
@@ -51,8 +65,28 @@ const allSlots = (squad: Squad) => [...squad.xi, ...squad.bench];
 export const pickedIds = (squad: Squad) =>
   allSlots(squad).flatMap((s) => (s.id === null ? [] : [s.id]));
 
+// What a player costs in this squad: selling price if you already own them.
+export const priceIn = (squad: Squad, player: Player) =>
+  squad.plan?.sellPrices[player.id] ?? player.price;
+
+export const budgetOf = (squad: Squad, rules: Rules) => squad.plan?.budget ?? rules.budget;
+
 export const spent = (squad: Squad, players: Players) =>
-  pickedIds(squad).reduce((sum, id) => sum + (players.get(id)?.price ?? 0), 0);
+  pickedIds(squad).reduce((sum, id) => {
+    const player = players.get(id);
+    return sum + (player ? priceIn(squad, player) : 0);
+  }, 0);
+
+const POINTS_PER_HIT = 4;
+
+// Transfers made in a plan so far, and what they would cost in points.
+export function transfersIn(squad: Squad) {
+  if (!squad.plan) return null;
+  const owned = squad.plan.sellPrices;
+  const made = Object.keys(owned).length - pickedIds(squad).filter((id) => id in owned).length;
+  const extra = Math.max(0, made - squad.plan.freeTransfers);
+  return { made, free: squad.plan.freeTransfers, cost: extra * POINTS_PER_HIT };
+}
 
 // ---------------------------------------------------------------- formation
 
@@ -192,8 +226,9 @@ export function whyBlocked(
   const fromClub = staying.filter((id) => players.get(id)?.team === player.team).length;
   if (fromClub >= rules.clubLimit) return `Already ${rules.clubLimit} from ${clubName(player.team)}`;
 
-  const refund = leaving === null ? 0 : (players.get(leaving)?.price ?? 0);
-  const short = player.price - (rules.budget - spent(squad, players) + refund);
+  const out = leaving === null ? undefined : players.get(leaving);
+  const refund = out ? priceIn(squad, out) : 0;
+  const short = priceIn(squad, player) - (budgetOf(squad, rules) - spent(squad, players) + refund);
   if (short > 0) return `${money(short)} short`;
   return null;
 }
@@ -234,7 +269,7 @@ export function problems(
   const ids = pickedIds(squad);
   const missing = allSlots(squad).length - ids.length;
 
-  const over = spent(squad, players) - rules.budget;
+  const over = spent(squad, players) - budgetOf(squad, rules);
   if (over > 0) out.push(`${money(over)} over budget`);
 
   const clubs = new Map<number, number>();

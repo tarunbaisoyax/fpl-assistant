@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
-/* Big desktop monitors: room for larger shirts */
+/* Shirt sizes for short laptop windows and big monitors */
+@custom-variant short (@media (max-height: 700px));
 @custom-variant tall (@media (min-width: 1500px) and (min-height: 850px));
 
 @theme {
